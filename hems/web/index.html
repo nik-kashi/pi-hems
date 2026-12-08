@@ -327,14 +327,14 @@ function renderPlan(plan) {
 const CAR = { 'not connected': C.muted, connected: C.fg, charging: '#50d278', error: C.red, fault: C.red };
 const EVMODE = { idle: 'no car', smart: 'smart charging', done: 'target reached', normal: 'normal charging (skipped)',
                 late: 'deadline passed', disabled: 'off' };
-function hm(iso) { return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }); }
+function evTime(iso) { return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }); }
 function evRanges(slots) {   // consecutive 15-min slots -> "02:00–05:45"
   const out = [];
   for (const s of slots) {
     const t = new Date(s.start).getTime(), last = out[out.length - 1];
     if (last && t === last.end) last.end = t + 9e5; else out.push({ start: t, end: t + 9e5 });
   }
-  return out.map(r => `${hm(r.start)}–${hm(r.end)}`).join(', ');
+  return out.map(r => `${evTime(r.start)}–${evTime(r.end)}`).join(', ');
 }
 function renderEv(ev) {
   if (!ev) return '<dt>smart</dt><dd>not running</dd>';

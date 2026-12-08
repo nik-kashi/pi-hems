@@ -75,6 +75,7 @@ def api_state():
     if out["plan"]:
         out["plan"]["slots"] = out["plan"]["slots"][:200]
     out["prices"] = _prices()
+    out["ev_override"] = _load(EV_OVERRIDE)   # fresher than ev.json right after a skip
     out["server_time"] = time.time()
     return out
 

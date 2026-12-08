@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Read-only HEMS web page for the local network.
+"""HEMS web page for the local network.
 
-  GET /            the page (hems/web/index.html)
-  GET /api/state   live state, plan, executor status and prices as JSON
-  GET /api/history daily price/battery history for the last year as JSON
+  GET  /                the page (hems/web/index.html)
+  GET  /api/state       live state, plan, executor status and prices as JSON
+  GET  /api/history     daily price/battery history for the last year as JSON
+  GET  /api/ev          EV smart charging state (ev.py)
+  POST /api/ev/skip     normal charging for this (or the next) session
+  POST /api/ev/resume   undo the skip: back to smart charging
 
 Everything comes from files the other services already write, so the web
-page never talks to the devices itself. There are no write endpoints.
+page never talks to the devices itself. The two POST endpoints only write
+the override file that ev.py reads, and need the header X-API-Key with
+HEMS_API_KEY from /etc/hems/secrets.env (none set = no writes at all).
 """
 import csv
 import glob
+import hmac
 import ipaddress
 import json
 import os
@@ -25,7 +31,11 @@ FILES = {
     "plan": "/run/hems/plan.json",
     "executor": "/run/hems/executor.json",
     "charger": "/run/hems/charger.json",
+    "ev": "/run/hems/ev.json",
 }
+EV_OVERRIDE = "/var/lib/hems/ev-override.json"
+SESSION = "/var/lib/hems/charge-session.json"
+API_KEY = os.environ.get("HEMS_API_KEY", "")
 PRICES = "/var/lib/hems/prices.json"
 DATA_DIR = "/var/lib/hems"
 HISTORY_DAYS = 366
@@ -162,6 +172,20 @@ def api_history():
                             + ("Tibber energy part" if EXPORT_PRICE == "energy" else f"{EXPORT_PRICE} EUR/kWh")}
 
 
+def ev_override(action):
+    """Write or remove the skip; returns the new EV state for the caller."""
+    if action == "skip":
+        session = _load(SESSION)
+        ov = {"mode": "normal", "ts": time.time(), "session": session["start"] if session else "next"}
+        tmp = EV_OVERRIDE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(ov, f)
+        os.replace(tmp, EV_OVERRIDE)
+    elif os.path.exists(EV_OVERRIDE):
+        os.remove(EV_OVERRIDE)
+    return {"ok": True, "override": _load(EV_OVERRIDE), "ev": _load(FILES["ev"])}
+
+
 def _local_client(addr):
     """Only answer the home network. IPv6 addresses are globally routable, so
     accept those only from the Pi's own /64 networks."""
@@ -210,8 +234,24 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(api_state()).encode(), "application/json")
         elif path == "/api/history":
             self._send(200, json.dumps(api_history()).encode(), "application/json")
+        elif path == "/api/ev":
+            self._send(200, json.dumps({"ev": _load(FILES["ev"]), "override": _load(EV_OVERRIDE)}).encode(),
+                       "application/json")
         else:
             self._send(404, b"not found", "text/plain")
+
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        if path not in ("/api/ev/skip", "/api/ev/resume"):
+            self._send(404, b"not found", "text/plain")
+            return
+        key = self.headers.get("X-API-Key", "")
+        if not API_KEY or not hmac.compare_digest(key.encode(), API_KEY.encode()):
+            self._send(403, b'{"ok": false, "error": "bad or missing API key"}', "application/json")
+            return
+        res = ev_override(path.rsplit("/", 1)[1])
+        print(f"ev override: {path} from {self.client_address[0]}", flush=True)
+        self._send(200, json.dumps(res).encode(), "application/json")
 
     def log_message(self, *args):
         pass                                   # keep the journal quiet

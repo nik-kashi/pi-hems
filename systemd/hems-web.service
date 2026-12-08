@@ -1,10 +1,11 @@
 [Unit]
-Description=HEMS read-only web page (port 80)
+Description=HEMS web page and API (port 80)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 WorkingDirectory=/opt/hems
+EnvironmentFile=-/etc/hems/secrets.env
 ExecStart=/usr/bin/python3 /opt/hems/web.py
 Restart=always
 RestartSec=5

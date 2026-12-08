@@ -1,8 +1,11 @@
-"""Read-only access to the Alfen Eve charger over Modbus TCP (port 502).
+"""Access to the Alfen Eve charger over Modbus TCP (port 502).
 
 The charger is a Modbus server when "EMS Data source" (2530_01) is set; with
 "Socket Balancing" (2530_02) = 0 it can be read but ignores current writes,
-and its own P1-based load balancing stays in charge of the fuse.
+with 1 it accepts a max current (register 1210, float, A) from the EMS. That
+value is only valid for ValidityTime (2530_04, 60 s): it must be re-sent
+before then, otherwise the charger falls back to its safe current. Its own
+P1-based load balancing stays in charge of the fuse either way.
 
   unit 200 = station:  100 name (string), 1100 active max current (float)
   unit 1   = socket 1: 300+ meter (floats, energy float64),
@@ -78,6 +81,26 @@ class Client:
             raise ModbusError(f"unit {unit} reg {addr}: exception {body[2]}")
         return body[3:3 + body[2]]
 
+    def write(self, unit, addr, data):
+        """Write holding registers (function 16); data = raw bytes (even length)."""
+        if self.sock is None:
+            self.sock = socket.create_connection((self.host, PORT), timeout=TIMEOUT_S)
+        self.tid = (self.tid + 1) & 0xFFFF
+        n = len(data) // 2
+        try:
+            self.sock.sendall(struct.pack(">HHHBBHHB", self.tid, 0, 7 + len(data), unit, 16, addr, n, len(data))
+                              + data)
+            tid, _, length = struct.unpack(">HHH", _recv(self.sock, 6))
+            body = _recv(self.sock, length)
+        except OSError:
+            self.close()
+            raise
+        if tid != self.tid:
+            self.close()
+            raise ModbusError(f"transaction id {tid} != {self.tid}")
+        if body[1] & 0x80:
+            raise ModbusError(f"unit {unit} write reg {addr}: exception {body[2]}")
+
 
 def _f32(b, reg, base):
     v = struct.unpack(">f", b[2 * (reg - base):2 * (reg - base) + 4])[0]
@@ -146,6 +169,10 @@ class Charger:
             "phases": _u16(s, 1215, 1200),
             "ts": time.time(),
         }
+
+    def set_max_current(self, amps):
+        """EMS max current for socket 1 (valid for ValidityTime seconds)."""
+        self.client.write(1, 1210, struct.pack(">f", float(amps)))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,15 @@
+[Unit]
+Description=HEMS EV smart charging (Alfen Eve max current)
+After=network-online.target hems-logger.service
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/hems
+ExecStart=/usr/bin/python3 /opt/hems/ev.py
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

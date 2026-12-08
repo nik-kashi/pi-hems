@@ -325,7 +325,27 @@ function renderPlan(plan) {
 
 // ---------- EV charger (read only) ----------
 const CAR = { 'not connected': C.muted, connected: C.fg, charging: '#50d278', error: C.red, fault: C.red };
-function renderCar(ch, st) {
+const EVMODE = { idle: 'no car', smart: 'smart charging', done: 'target reached', normal: 'normal charging (skipped)',
+                late: 'deadline passed', disabled: 'off' };
+function hm(iso) { return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }); }
+function evRanges(slots) {   // consecutive 15-min slots -> "02:00–05:45"
+  const out = [];
+  for (const s of slots) {
+    const t = new Date(s.start).getTime(), last = out[out.length - 1];
+    if (last && t === last.end) last.end = t + 9e5; else out.push({ start: t, end: t + 9e5 });
+  }
+  return out.map(r => `${hm(r.start)}–${hm(r.end)}`).join(', ');
+}
+function renderEv(ev) {
+  if (!ev) return '<dt>smart</dt><dd>not running</dd>';
+  let h = `<dt>smart</dt><dd>${EVMODE[ev.mode] || ev.mode}${ev.dry_run ? ' (dry run)' : ''} · ${ev.set_a != null ? ev.set_a + ' A' : ''}</dd>`;
+  if (ev.delivered_kwh != null)
+    h += `<dt>target</dt><dd>${ev.delivered_kwh.toFixed(1)} of ${ev.target_kwh} kWh · by ${new Date(ev.deadline).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}</dd>`;
+  if (ev.slots && ev.slots.length) h += `<dt>planned</dt><dd>${evRanges(ev.slots)}</dd>`;
+  else if (ev.override && ev.mode === 'idle') h += '<dt>skip</dt><dd>next session charges normally</dd>';
+  return h;
+}
+function renderCar(ch, st, ev) {
   const st_ = document.getElementById('car-state'), pw = document.getElementById('car-power'),
         el = document.getElementById('car');
   if (!ch || !ch.ok || st - ch.ts > 30) {
@@ -337,7 +357,7 @@ function renderCar(ch, st) {
   st_.textContent = c.state; st_.style.color = CAR[c.state] || C.fg;
   pw.innerHTML = `${(c.power_w / 1000).toFixed(1)}<span class="unit"> kW</span>`;
   const t = s && new Date(s.start).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  el.innerHTML = (s ? `<dt>session</dt><dd>${s.kwh.toFixed(2)} kWh · since ${t} · ${s.charging_min} min charging</dd>` : '') +
+  el.innerHTML = renderEv(ev) + (s ? `<dt>session</dt><dd>${s.kwh.toFixed(2)} kWh · since ${t} · ${s.charging_min} min charging</dd>` : '') +
     `<dt>current</dt><dd>${c.currents_a.map(a => a.toFixed(1)).join(' / ')} A (L1/L2/L3)</dd>
     <dt>limit</dt><dd>${c.max_a.toFixed(0)} A · ${c.phases} phases · Mode 3 ${c.mode3}</dd>
     <dt>total</dt><dd>${(c.energy_wh / 1000).toFixed(0)} kWh</dd>`;
@@ -383,7 +403,7 @@ async function tick() {
     renderPrices(d.prices || [], d.plan);
     renderPlan(d.plan);
     renderExec(d.executor, d.server_time);
-    renderCar(d.charger, d.server_time);
+    renderCar(d.charger, d.server_time, d.ev);
     renderSys(s && s.res);
   } catch (e) {
     up.textContent = 'HEMS not reachable';

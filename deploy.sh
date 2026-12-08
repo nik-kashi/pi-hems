@@ -13,13 +13,13 @@ scp -q systemd/*.service systemd/*.timer "$HOST":/etc/systemd/system/
 scp -q bin/* "$HOST":/usr/local/bin/
 scp -q tools/*.py "$HOST":/opt/hems/
 ssh "$HOST" '
-  chmod +x /opt/hems/logger.py /opt/hems/report.py /opt/hems/planner.py /opt/hems/executor.py
+  chmod +x /opt/hems/logger.py /opt/hems/report.py /opt/hems/planner.py /opt/hems/executor.py /opt/hems/ev.py
   ln -sf /opt/hems/report.py /usr/local/bin/hems-report
   test -f /etc/hems/secrets.env || echo "WARNING: /etc/hems/secrets.env missing (TIBBER_TOKEN)"
   systemctl daemon-reload
   systemctl enable -q --now hems-hdmi-off
   systemctl enable -q --now hems-backup.timer
-  for s in hems-display hems-logger hems-planner hems-executor hems-web; do systemctl enable -q "$s"; systemctl restart "$s"; done
+  for s in hems-display hems-logger hems-planner hems-executor hems-ev hems-web; do systemctl enable -q "$s"; systemctl restart "$s"; done
   sleep 3
-  systemctl is-active hems-display hems-logger hems-planner hems-executor hems-web
+  systemctl is-active hems-display hems-logger hems-planner hems-executor hems-ev hems-web
 '

@@ -71,3 +71,17 @@ GUARD_DEADBAND_W = 50        # ignore smaller corrections
 GUARD_AC_LAG_S = 6           # the P1 may still show battery power from this long ago
 P1_STALE_S = 10              # older P1 data -> stop discharging
 PLAN_STALE_S = 20 * 60       # older plan -> BYPASS
+
+# --- EV smart charging (ev.py) ----------------------------------------------
+# Each time the car is plugged in, EV_TARGET_KWH is charged in the cheapest
+# 15-min slots before plug-in + EV_WINDOW_H. Outside those slots the charger
+# gets 0 A. The kiosk can switch a session to normal charging (skip).
+# Fail-open: if ev.py stops writing, the charger returns to its safe current
+# (16 A) after its ValidityTime (60 s) and charges normally.
+EV_ENABLED = True
+EV_DRY_RUN = True            # log decisions only; False needs 2530_02 = 1 on the charger
+EV_TARGET_KWH = 40
+EV_WINDOW_H = 24
+EV_MAX_A = 16                # current in charge slots (station limit 16 A, 3-phase)
+EV_POWER_KW = 11.0           # planning power until the session has measured it
+EV_WRITE_S = 10              # re-send the setpoint this often (ValidityTime is 60 s)

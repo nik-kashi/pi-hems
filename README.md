@@ -16,6 +16,7 @@ First goal: optimise charging and discharging of a **Zendure SolarFlow 2400 Pro*
 | Raspberry Pi 3 Model B+ | DietPi 64-bit (Debian 13 Trixie), Ethernet only, 16 GB microSD |
 | 3.5" SPI TFT (ILI9486) | 480x320, `piscreen` overlay, used in portrait as a status display (touch not used) |
 | Zendure SolarFlow 2400 Pro | + 2 extra battery packs, local zenSDK HTTP API |
+| Alfen Eve (NG910, 3-phase, 16 A) | EV charger; OCPP stays with Joulo, Modbus TCP read by the Pi (EMS data source 1 = meter + EMS, socket balancing 0 = read only) |
 | Zendure Smart Meter P1 | reads the DSMR P1 port, local HTTP API, 3-phase |
 | Tibber | dynamic price contract, 15-minute prices via GraphQL API |
 
@@ -61,7 +62,8 @@ The planner solves this over the whole known price horizon (up to ~44 h after
 | `tibber.py` | Fetch Tibber 15-min prices, cache in `/var/lib/hems/prices.json`, background refresh; price archive `prices-YYYY-MM.csv` with backfill |
 | `display.py` | Status screen: 2x2 Solar/Grid/Battery/Home tiles with energy-flow arrows, weather, price chart (today + tomorrow, coloured by plan), plan, CPU/RAM/disk; dims between sunset and sunrise |
 | `weather.py` | Current temperature + weather code from Open-Meteo (no key), every 15 min |
-| `logger.py` | Samples every 5 s; 15-min energy totals by operating mode plus energy, peak and time above 25 A per phase in `/var/lib/hems/energy-YYYY-MM.csv`. A restart continues the running interval |
+| `alfen.py` | Read-only Modbus TCP client for the Alfen Eve charger (power, phase currents, Mode 3 state, current limits, lifetime kWh); one persistent connection, rediscovers the charger on the /24 |
+| `logger.py` | Samples every 5 s; 15-min energy totals by operating mode plus energy, peak and time above 25 A per phase in `/var/lib/hems/energy-YYYY-MM.csv`. A restart continues the running interval. Also samples the EV charger: `car_wh`/`car_max_w` per 15 min, live values in `/run/hems/charger.json`, finished sessions in `/var/lib/hems/charge-sessions.csv` |
 | `config.py` | All tunables: device IPs, battery capacity/limits, efficiencies, wear cost, shadow mode |
 | `planner.py` | Linear-program battery plan over all known 15-min prices: CHARGE / BYPASS / DISCHARGE per slot; `hems-plan` prints it |
 | `guard.py` | Fuse guard: limits grid charging to the spare capacity on the battery's phase (L3, 24 A of 25 A); no P1 data = no grid charging |

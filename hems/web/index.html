@@ -119,6 +119,12 @@
     <table><tbody id="segments"></tbody></table>
   </section>
 
+  <section class="card" aria-labelledby="h-car">
+    <h2 id="h-car">EV charger</h2>
+    <div class="row"><span class="mode" id="car-state">–</span><span class="big" id="car-power">–</span></div>
+    <dl id="car" style="margin-top: 12px"></dl>
+  </section>
+
   <section class="card" aria-labelledby="h-exec">
     <h2 id="h-exec">Executor</h2>
     <dl id="exec"></dl>
@@ -317,6 +323,26 @@ function renderPlan(plan) {
   }).join('');
 }
 
+// ---------- EV charger (read only) ----------
+const CAR = { 'not connected': C.muted, connected: C.fg, charging: '#50d278', error: C.red, fault: C.red };
+function renderCar(ch, st) {
+  const st_ = document.getElementById('car-state'), pw = document.getElementById('car-power'),
+        el = document.getElementById('car');
+  if (!ch || !ch.ok || st - ch.ts > 30) {
+    st_.textContent = 'not reachable'; st_.style.color = C.red; pw.innerHTML = '';
+    el.innerHTML = ch && ch.error ? `<dt>error</dt><dd>${ch.error}</dd>` : '';
+    return;
+  }
+  const c = ch.live, s = ch.session;
+  st_.textContent = c.state; st_.style.color = CAR[c.state] || C.fg;
+  pw.innerHTML = `${(c.power_w / 1000).toFixed(1)}<span class="unit"> kW</span>`;
+  const t = s && new Date(s.start).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  el.innerHTML = (s ? `<dt>session</dt><dd>${s.kwh.toFixed(2)} kWh · since ${t} · ${s.charging_min} min charging</dd>` : '') +
+    `<dt>current</dt><dd>${c.currents_a.map(a => a.toFixed(1)).join(' / ')} A (L1/L2/L3)</dd>
+    <dt>limit</dt><dd>${c.max_a.toFixed(0)} A · ${c.phases} phases · Mode 3 ${c.mode3}</dd>
+    <dt>total</dt><dd>${(c.energy_wh / 1000).toFixed(0)} kWh</dd>`;
+}
+
 // ---------- executor & system ----------
 function renderExec(ex, st) {
   const el = document.getElementById('exec');
@@ -357,6 +383,7 @@ async function tick() {
     renderPrices(d.prices || [], d.plan);
     renderPlan(d.plan);
     renderExec(d.executor, d.server_time);
+    renderCar(d.charger, d.server_time);
     renderSys(s && s.res);
   } catch (e) {
     up.textContent = 'HEMS not reachable';

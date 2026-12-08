@@ -24,6 +24,7 @@ FILES = {
     "state": "/run/hems/state.json",
     "plan": "/run/hems/plan.json",
     "executor": "/run/hems/executor.json",
+    "charger": "/run/hems/charger.json",
 }
 PRICES = "/var/lib/hems/prices.json"
 DATA_DIR = "/var/lib/hems"

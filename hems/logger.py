@@ -14,6 +14,12 @@ Energy is split by operating mode, so per-path efficiencies can be computed:
   discharge    : cells        -> AC to house (no solar)
   idle         : nothing flowing -> cell drain = standby use
   mixed        : anything else (counted in totals only)
+
+The EV charger (alfen.py, read-only) is sampled in the same loop: its power
+goes into car_wh / car_max_w, live values to /run/hems/charger.json for the
+web page, and every finished charging session (plug in -> plug out) to
+/var/lib/hems/charge-sessions.csv. A charger that cannot be read never stops
+the battery sampling.
 """
 import csv
 import glob
@@ -25,6 +31,7 @@ from datetime import datetime
 
 import config as C
 import devices
+from alfen import Charger
 
 SAMPLE_S = 5
 MAX_GAP_S = 30            # don't integrate across gaps longer than this
@@ -33,6 +40,9 @@ RAM_DIR = "/run/hems"
 RAM_STATE = f"{RAM_DIR}/logger-state.json"
 DISK_STATE = f"{DATA_DIR}/logger-state.json"   # written on shutdown only
 THRESH_W = 10             # below this a flow counts as zero
+CHARGER_FILE = f"{RAM_DIR}/charger.json"
+SESSION_STATE = f"{DATA_DIR}/charge-session.json"   # written at plug in/out only
+SESSIONS_CSV = f"{DATA_DIR}/charge-sessions.csv"
 
 FIELDS = [
     "ac_in", "ac_out", "solar", "dc_in", "dc_out", "grid_import", "grid_export",
@@ -44,6 +54,7 @@ FIELDS = [
     "l1", "l2", "l3",                  # net energy per phase (+ import, - export)
     "l1_max_w", "l2_max_w", "l3_max_w", # highest import sample
     "l1_over_s", "l2_over_s", "l3_over_s",  # time above the fuse rating
+    "car", "car_max_w",                # EV charger energy and peak power
 ]
 
 
@@ -90,6 +101,9 @@ def accumulate(acc, s, dt):
     if s["grid"] is not None:
         acc["grid_import"] += max(s["grid"], 0) * h
         acc["grid_export"] += max(-s["grid"], 0) * h
+    if s.get("car_w") is not None:
+        acc["car"] += s["car_w"] * h
+        acc["car_max_w"] = max(acc["car_max_w"], s["car_w"])
     for n in ("l1", "l2", "l3"):
         if s.get(n) is not None:
             acc[n] += s[n] * h
@@ -156,7 +170,7 @@ def write_raw(now, s):
         for old in sorted(glob.glob(f"{RAM_DIR}/samples-*.csv"))[:-1]:
             os.remove(old)
     keys = ["ac_in", "ac_out", "solar", "dc", "grid", "soc", "rep_to_pack", "rep_from_pack", "batcur",
-            "pack_soc", "ac_mode", "l1", "l2", "l3"]
+            "pack_soc", "ac_mode", "l1", "l2", "l3", "car_w", "car_state"]
     append_csv(path, ["time"] + keys, [now.isoformat(timespec="seconds")]
                + [round(s[k], 1) if k == "dc" else s[k] for k in keys])
 
@@ -187,6 +201,78 @@ def load_state():
     return best
 
 
+class Sessions:
+    """Charging sessions from the Mode 3 state: plugged in = anything but A.
+    Session energy comes from the charger's lifetime counter (exact)."""
+
+    def __init__(self):
+        try:
+            with open(SESSION_STATE) as f:
+                self.cur = json.load(f)
+        except (OSError, ValueError):
+            self.cur = None
+
+    def _save(self):
+        if self.cur is None:
+            if os.path.exists(SESSION_STATE):
+                os.remove(SESSION_STATE)
+            return
+        tmp = SESSION_STATE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.cur, f)
+        os.replace(tmp, SESSION_STATE)
+
+    def update(self, c, now):
+        """c = Charger.read() result; returns the running session for the page."""
+        plugged = c["mode3"][:1] not in ("A", "")
+        if plugged and self.cur is None:
+            self.cur = {"start": now.isoformat(timespec="seconds"), "start_wh": c["energy_wh"],
+                        "max_w": 0, "charged_s": 0, "last": now.timestamp()}
+            print(f"car plugged in ({c['mode3']})", flush=True)
+            self._save()
+        elif not plugged and self.cur is not None:
+            kwh = (c["energy_wh"] - self.cur["start_wh"]) / 1000
+            append_csv(SESSIONS_CSV, ["start", "end", "kwh", "max_w", "charging_min"],
+                       [self.cur["start"], now.isoformat(timespec="seconds"), round(kwh, 2),
+                        int(self.cur["max_w"]), round(self.cur["charged_s"] / 60)])
+            print(f"car unplugged: {kwh:.2f} kWh", flush=True)
+            self.cur = None
+            self._save()
+        if self.cur is None:
+            return None
+        dt = now.timestamp() - self.cur["last"]
+        if c["power_w"] > THRESH_W and 0 < dt <= MAX_GAP_S:
+            self.cur["charged_s"] += dt
+        self.cur["last"] = now.timestamp()
+        self.cur["max_w"] = max(self.cur["max_w"], c["power_w"])
+        return {"start": self.cur["start"], "kwh": round((c["energy_wh"] - self.cur["start_wh"]) / 1000, 2),
+                "charging_min": round(self.cur["charged_s"] / 60), "max_w": int(self.cur["max_w"])}
+
+
+def publish_charger(c, session, err=None):
+    os.makedirs(RAM_DIR, exist_ok=True)
+    tmp = CHARGER_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"ts": time.time(), "ok": c is not None, "error": err,
+                   "live": c, "session": session}, f)
+    os.replace(tmp, CHARGER_FILE)
+
+
+def read_charger(charger, sessions, now, s):
+    try:
+        c = charger.read()
+    except Exception as e:
+        publish_charger(None, None, str(e) or type(e).__name__)
+        return
+    s["car_w"], s["car_state"] = c["power_w"], c["mode3"]
+    try:
+        session = sessions.update(c, now)
+    except Exception as e:                       # never lose the live values over this
+        print(f"charge session update failed: {e}", flush=True)
+        session = None
+    publish_charger(c, session)
+
+
 def slot_of(t):
     return t.replace(minute=t.minute - t.minute % 15, second=0, microsecond=0)
 
@@ -212,6 +298,7 @@ def main():
         if os.path.exists(path):
             os.remove(path)
 
+    charger, sessions = Charger(), Sessions()
     stopping = []
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(1))
     signal.signal(signal.SIGINT, lambda *_: stopping.append(1))
@@ -231,7 +318,10 @@ def main():
         except Exception as e:
             print(f"sample failed: {e}", flush=True)
             last_t = None
+            read_charger(charger, sessions, now, {})   # keep the car tile live
         else:
+            s["car_w"] = s["car_state"] = None
+            read_charger(charger, sessions, now, s)
             if last_t is not None and last_s is not None:
                 dt = t0 - last_t
                 if dt <= MAX_GAP_S:

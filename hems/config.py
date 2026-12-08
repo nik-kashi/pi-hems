@@ -3,6 +3,7 @@
 # --- devices (local network) ---------------------------------------------
 SOLARFLOW = "http://192.168.2.32"    # starting point; devices.py rediscovers on change
 P1_METER = "http://192.168.2.10"     # starting point; devices.py rediscovers on change
+ALFEN = "192.168.2.38"               # EV charger, Modbus TCP; alfen.py rediscovers on change
 
 # --- location (approximate, for sunrise/sunset only) -------------------------
 LAT, LON = 52.1, 5.1

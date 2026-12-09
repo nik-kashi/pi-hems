@@ -199,7 +199,7 @@ class Controller:
         try:
             self.charger.set_max_current(amps)
         except ModbusError as e:
-            msg = ("charger refuses the current setting: set 2530_02 EMS Socket Balancing = 1"
+            msg = ("charger only allows monitoring (Meter + EMS monitoring): it does not accept a current from the HEMS"
                    if "exception 1" in str(e) else f"write failed: {e}")
             if msg != self.error:
                 log(msg)

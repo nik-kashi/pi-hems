@@ -43,7 +43,7 @@ import time
 from datetime import datetime, timedelta
 
 import config as C
-from alfen import Charger
+from alfen import Charger, ModbusError
 
 PRICES = "/var/lib/hems/prices.json"
 SESSION = "/var/lib/hems/charge-session.json"
@@ -148,6 +148,9 @@ class Controller:
         self.last = None            # (amps, mode) last logged
         self.last_write = 0.0
         self.sent = None
+        self.error = None           # last write problem, shown on the page / kiosk
+        self.changed_at = 0.0       # when the setpoint last changed (for the check)
+        self.checked = True
 
     def override(self, session):
         """The skip, bound to the current session; None when it does not apply."""
@@ -185,10 +188,38 @@ class Controller:
                 + ")" + (" [dry run]" if C.EV_DRY_RUN else ""))
             self.last = (amps, st["mode"])
         if not C.EV_DRY_RUN and (amps != self.sent or time.time() - self.last_write >= C.EV_WRITE_S):
-            self.charger.set_max_current(amps)
-            self.sent, self.last_write = amps, time.time()
-        st["charger"] = {"mode3": live["mode3"], "power_w": live["power_w"], "max_a": live["max_a"]}
+            self.write(amps)
+        self.check(live, amps)
+        st["error"] = self.error
+        st["charger"] = {"mode3": live["mode3"], "power_w": live["power_w"], "max_a": live["max_a"],
+                         "valid_s": live.get("valid_s"), "ems_used": live.get("ems_used")}
         save(STATE, st)
+
+    def write(self, amps):
+        try:
+            self.charger.set_max_current(amps)
+        except ModbusError as e:
+            msg = ("charger refuses the current setting: set 2530_02 EMS Socket Balancing = 1"
+                   if "exception 1" in str(e) else f"write failed: {e}")
+            if msg != self.error:
+                log(msg)
+            self.error, self.last_write = msg, time.time()     # retry at the normal pace
+            return
+        if self.error:
+            log("writes accepted again")
+        if amps != self.sent:
+            self.changed_at, self.checked = time.time(), False
+        self.error, self.sent, self.last_write = None, amps, time.time()
+
+    def check(self, live, amps):
+        """Once, 20 s after a change: did the charger apply it?"""
+        if self.checked or C.EV_DRY_RUN or self.error or time.time() - self.changed_at < 20:
+            return
+        self.checked = True
+        applied = live["max_a"]
+        ok = abs(applied - min(amps, C.EV_MAX_A)) < 0.5 or (amps < 6 and applied < 6)
+        log(f"check: set {amps} A, charger applies {applied} A, {live['power_w']} W, Mode 3 {live['mode3']}"
+            + ("" if ok else "  <-- NOT APPLIED"))
 
     def release(self, *_):
         """Leave the charger in normal charging (fail-open)."""

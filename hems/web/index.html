@@ -341,6 +341,7 @@ function renderEv(ev) {
   let h = `<dt>smart</dt><dd>${EVMODE[ev.mode] || ev.mode}${ev.dry_run ? ' (dry run)' : ''} · ${ev.set_a != null ? ev.set_a + ' A' : ''}</dd>`;
   if (ev.delivered_kwh != null)
     h += `<dt>target</dt><dd>${ev.delivered_kwh.toFixed(1)} of ${ev.target_kwh} kWh · by ${new Date(ev.deadline).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}</dd>`;
+  if (ev.error) h += `<dt>problem</dt><dd style="color:${C.red}">${ev.error}</dd>`;
   if (ev.slots && ev.slots.length) h += `<dt>planned</dt><dd>${evRanges(ev.slots)}</dd>`;
   else if (ev.override && ev.mode === 'idle') h += '<dt>skip</dt><dd>next session charges normally</dd>';
   return h;

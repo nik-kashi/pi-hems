@@ -79,7 +79,7 @@ PLAN_STALE_S = 20 * 60       # older plan -> BYPASS
 # Fail-open: if ev.py stops writing, the charger returns to its safe current
 # (16 A) after its ValidityTime (60 s) and charges normally.
 EV_ENABLED = True
-EV_DRY_RUN = True            # log decisions only; False needs 2530_02 = 1 on the charger
+EV_DRY_RUN = False           # True = log decisions only; live needs 2530_02 = 1 on the charger
 EV_TARGET_KWH = 40
 EV_WINDOW_H = 24
 EV_MAX_A = 16                # current in charge slots (station limit 16 A, 3-phase)

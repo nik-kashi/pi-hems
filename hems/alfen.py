@@ -166,6 +166,8 @@ class Charger:
             "max_a": round(_f32(s, 1206, 1200) or 0.0, 1),          # actually applied limit
             "modbus_max_a": round(_f32(s, 1210, 1200) or 0.0, 1),
             "safe_a": round(_f32(s, 1212, 1200) or 0.0, 1),
+            "valid_s": struct.unpack(">I", s[16:20])[0],            # EMS setpoint validity left
+            "ems_used": _u16(s, 1214, 1200) == 1,                   # setpoint accounted for
             "phases": _u16(s, 1215, 1200),
             "ts": time.time(),
         }

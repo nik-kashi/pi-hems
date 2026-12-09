@@ -7,10 +7,12 @@ EV_WINDOW_H, in the cheapest 15-min slots:
 
   need   = target - kWh delivered this session
   n      = slots needed at the session's measured power (EV_POWER_KW at first)
-  chosen = the n cheapest slots from now to the deadline; slots without a
-           known price yet count at the 25 % quantile of the known ones, so a
-           likely cheap night is not given away before its price is published
-           (tomorrow's prices arrive at 13:00, long before any deadline)
+  chosen = the n cheapest slots from now to the deadline. A slot without a
+           known price yet (tomorrow's prices arrive around 13:00) counts at
+           the price of the same time 24 h earlier: night prices are much
+           more alike from day to day than night and evening. Without that,
+           at the 25 % quantile of the known prices. Re-planned as soon as
+           the real prices arrive.
   set    = EV_MAX_A in a chosen slot, 0 A otherwise
 
 Re-planned every loop with the measured energy, so a slower car or a pause
@@ -102,8 +104,9 @@ def plan(now, deadline, need_kwh, power_kw, price):
         return [], slots
     known = [price[s] for s in slots if s in price]
     fill = statistics.quantiles(known, n=4)[0] if len(known) > 1 else (known[0] if known else 0.0)
+    est = {s: price.get(s, price.get(s - timedelta(days=1), fill)) for s in slots}
     n = math.ceil(need_kwh / (power_kw * H))
-    ranked = sorted(slots, key=lambda s: (price.get(s, fill), s))
+    ranked = sorted(slots, key=lambda s: (est[s], s))
     return sorted(ranked[:n]), slots
 
 

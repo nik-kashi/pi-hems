@@ -85,3 +85,15 @@ EV_WINDOW_H = 24
 EV_MAX_A = 16                # current in charge slots (station limit 16 A, 3-phase)
 EV_POWER_KW = 11.0           # planning power until the session has measured it
 EV_WRITE_S = 10              # re-send the setpoint this often (ValidityTime is 60 s)
+# Fuse guard for the car (ev_guard.py). With the Alfen data source set to
+# "Energy Management System" the charger no longer reads the P1 meter itself:
+# the HEMS is its load balancer. Car current = SAFE_A - highest other load on
+# any phase (the car draws on all three). Battery grid charging does not count
+# as other load (the battery guard yields to the car instead). The charger's
+# own safe current (12 A) applies when the HEMS stops writing for 60 s.
+EV_LOOP_S = 2                # control loop period
+EV_MIN_A = 6                 # IEC 61851 minimum; below it the car is paused (0 A)
+EV_NO_P1_A = 6               # without fresh P1 data: the minimum
+EV_GUARD_WINDOW_S = 10       # highest other load seen in this window
+EV_GUARD_RAISE_S = 20        # min time between raising the car current
+EV_CAR_LAG_S = 6             # the P1 may still show car current from this long ago

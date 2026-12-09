@@ -29,9 +29,14 @@ The skip is /var/lib/hems/ev-override.json, written by web.py (POST
 /api/ev/skip). Given without a car, it applies to the next session; it is
 cleared when the session ends.
 
+The current is also limited by the fuse guard (ev_guard.py): with the Alfen
+data source on "Energy Management System" the HEMS is the charger's load
+balancer.
+
 Fail-open: the setpoint is valid for the charger's ValidityTime (60 s). If
-this service stops, it first sends EV_MAX_A, and without any writes the
-charger falls back to its safe current (16 A): the car still charges.
+this service stops, the charger keeps the last (guarded) value and then falls
+back to its safe current (12 A): the car still charges, at a current that
+leaves room for the house on a 25 A fuse.
 """
 import json
 import math
@@ -43,13 +48,16 @@ import time
 from datetime import datetime, timedelta
 
 import config as C
+import devices
 from alfen import Charger, ModbusError
+from ev_guard import EvGuard
 
 PRICES = "/var/lib/hems/prices.json"
 SESSION = "/var/lib/hems/charge-session.json"
 OVERRIDE = "/var/lib/hems/ev-override.json"
 STATE = "/run/hems/ev.json"
 CHARGER = "/run/hems/charger.json"   # logger: live session incl. its peak power
+DISPLAY = "/run/hems/state.json"     # display: SolarFlow values (battery grid charging)
 SLOT = timedelta(minutes=C.SLOT_MIN)
 H = C.SLOT_MIN / 60
 
@@ -151,6 +159,7 @@ class Controller:
         self.error = None           # last write problem, shown on the page / kiosk
         self.changed_at = 0.0       # when the setpoint last changed (for the check)
         self.checked = True
+        self.guard = EvGuard()
 
     def override(self, session):
         """The skip, bound to the current session; None when it does not apply."""
@@ -181,8 +190,25 @@ class Controller:
                 log("skip cleared (car unplugged)")
         live_session = (load(CHARGER) or {}).get("session") or {}
         amps, st = decide(now, live, session, self.override(session), prices(), live_session.get("max_w"))
+        # fuse guard: the HEMS is the charger's load balancer
+        try:
+            p1 = devices.read_p1()
+        except Exception:
+            p1 = None
+        sf = (load(DISPLAY) or {}).get("sf") or {}
+        bat_in = sf.get("grid_to_bat_w") if time.time() - sf.get("ts", 0) < 10 else 0
+        self.guard.observe(time.time(), p1["phases_w"] if p1 else None, p1["msg"] if p1 else None,
+                           live["currents_a"], bat_in)
+        wanted = amps
+        amps, gwhy = self.guard.allow(time.time(), wanted)
+        if gwhy != "plan":
+            st["why"] = f"{st['why']}; {gwhy}"
+        st["guard"] = {"wanted_a": wanted, "other_a": None if self.guard.other is None else round(self.guard.other, 1),
+                       "phases_w": p1["phases_w"] if p1 else None}
         st["set_a"] = amps
         if (amps, st["mode"]) != self.last:
+            if gwhy != "plan":
+                log(f"guard: {wanted} A wanted, {amps} A allowed ({gwhy})")
             log(f"{st['mode']}: {amps} A ({st['why']}"
                 + (f", {st.get('delivered_kwh')}/{C.EV_TARGET_KWH} kWh, {len(st['slots'])} slots planned" if st["mode"] == "smart" else "")
                 + ")" + (" [dry run]" if C.EV_DRY_RUN else ""))
@@ -222,13 +248,9 @@ class Controller:
             + ("" if ok else "  <-- NOT APPLIED"))
 
     def release(self, *_):
-        """Leave the charger in normal charging (fail-open)."""
-        log("stopping -> normal charging")
-        if not C.EV_DRY_RUN:
-            try:
-                self.charger.set_max_current(C.EV_MAX_A)
-            except Exception as e:
-                log(f"release failed: {e} (charger falls back to its safe current)")
+        """Stop without a final write: an unguarded current could overload a
+        phase. The charger keeps the last guarded value, then its safe current."""
+        log("stopping: the charger falls back to its safe current within 60 s")
         sys.exit(0)
 
 
@@ -249,7 +271,7 @@ def main():
             ctl.step()
         except Exception as e:
             log(f"step failed: {e}")
-        time.sleep(max(1.0, C.EV_WRITE_S / 2 - (time.monotonic() - t0)))
+        time.sleep(max(0.5, C.EV_LOOP_S - (time.monotonic() - t0)))
 
 
 if __name__ == "__main__":

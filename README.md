@@ -133,8 +133,9 @@ systemctl enable --now hems-hdmi-off hems-backup.timer hems-display hems-logger 
 - **SOC limits come from the device.** The planner reads `minSoc`/`socSet`
   (as set in the Zendure app) every 30 s and re-plans when they change, so
   e.g. a 60 % charge limit while away is respected; `config.py` values are
-  the fallback. HEMS never writes these limits. The wear cost uses the fixed
-  config range.
+  the fallback. HEMS never writes these limits. The wear cost is a fixed
+  config value (`WEAR_EUR_PER_KWH`, €0.04/kWh: below the cycle-limited
+  €0.059 because calendar aging will likely end the battery first).
 - **Price history** is kept in `/var/lib/hems/prices-YYYY-MM.csv` by the
   planner. Tibber's `priceInfoRange(resolution: QUARTER_HOURLY, first, after)`
   returns quarter-hour prices at least a year back (max 672 per request, cursor

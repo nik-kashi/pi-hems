@@ -21,8 +21,15 @@ ETA_DISCHARGE = 0.93         # cells -> AC   (to be replaced by measured value)
 BATTERY_PRICE_EUR = 2000
 BATTERY_CYCLES = 6000        # Zendure rating
 AVG_HEALTH = 0.85            # average remaining capacity over its life
-WEAR_EUR_PER_KWH = round(BATTERY_PRICE_EUR / (CAPACITY_KWH * (MAX_SOC - MIN_SOC) / 100
-                                              * BATTERY_CYCLES * AVG_HEALTH * ETA_DISCHARGE), 3)
+# Cycle-limited wear (battery dies only by cycling): about EUR 0.059/kWh.
+WEAR_CYCLE_LIMITED = round(BATTERY_PRICE_EUR / (CAPACITY_KWH * (MAX_SOC - MIN_SOC) / 100
+                                                * BATTERY_CYCLES * AVG_HEALTH * ETA_DISCHARGE), 3)
+# But at the measured ~0.75 cycles/day (Nov-Dec 2026) 6000 cycles take ~20
+# years, while calendar aging and the electronics will likely end its life
+# after 12-15 years, so part of the cycle budget is never used. Then an
+# extra cycle costs only the capacity it takes away (~EUR 0.015/kWh).
+# Chosen value between the two (user decision 2026-12-10).
+WEAR_EUR_PER_KWH = 0.04
 
 # Net metering (saldering) ends on this date. Before it, an exported kWh is
 # netted against an imported one at the same all-in price (we import far more

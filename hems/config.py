@@ -80,7 +80,8 @@ PLAN_STALE_S = 20 * 60       # older plan -> BYPASS
 # (16 A) after its ValidityTime (60 s) and charges normally.
 EV_ENABLED = True
 EV_DRY_RUN = False           # True = log decisions only; live needs 2530_02 = 1 on the charger
-EV_TARGET_KWH = 40
+EV_TARGET_KWH = 40           # default; the kiosk can set 20..60 in steps of 5 (/var/lib/hems/ev-target.json)
+EV_TARGET_MIN, EV_TARGET_MAX, EV_TARGET_STEP = 20, 60, 5
 EV_WINDOW_H = 24
 EV_MAX_A = 16                # current in charge slots (station limit 16 A, 3-phase)
 EV_POWER_KW = 11.0           # planning power until the session has measured it

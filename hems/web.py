@@ -7,10 +7,11 @@
   GET  /api/ev          EV smart charging state (ev.py)
   POST /api/ev/skip     normal charging for this (or the next) session
   POST /api/ev/resume   undo the skip: back to smart charging
+  POST /api/ev/target   {"kwh": 20..60, step 5}: the energy per session
 
 Everything comes from files the other services already write, so the web
-page never talks to the devices itself. The two POST endpoints only write
-the override file that ev.py reads, and need the header X-API-Key with
+page never talks to the devices itself. The POST endpoints only write the
+override and target files that ev.py reads, and need the header X-API-Key with
 HEMS_API_KEY from /etc/hems/secrets.env (none set = no writes at all).
 """
 import csv
@@ -34,6 +35,7 @@ FILES = {
     "ev": "/run/hems/ev.json",
 }
 EV_OVERRIDE = "/var/lib/hems/ev-override.json"
+EV_TARGET = "/var/lib/hems/ev-target.json"
 SESSION = "/var/lib/hems/charge-session.json"
 API_KEY = os.environ.get("HEMS_API_KEY", "")
 PRICES = "/var/lib/hems/prices.json"
@@ -51,6 +53,10 @@ try:
     from config import SALDERING_UNTIL
 except Exception:
     SALDERING_UNTIL = None
+try:
+    from config import EV_TARGET_MIN, EV_TARGET_MAX, EV_TARGET_STEP
+except Exception:
+    EV_TARGET_MIN, EV_TARGET_MAX, EV_TARGET_STEP = 20, 60, 5
 SALDERING_END = datetime.fromisoformat(SALDERING_UNTIL).date() if SALDERING_UNTIL else None
 
 
@@ -76,6 +82,9 @@ def api_state():
         out["plan"]["slots"] = out["plan"]["slots"][:200]
     out["prices"] = _prices()
     out["ev_override"] = _load(EV_OVERRIDE)   # fresher than ev.json right after a skip
+    kwh = (_load(EV_TARGET) or {}).get("kwh")
+    if out["ev"] and kwh:
+        out["ev"]["target_kwh"] = kwh            # likewise right after a target change
     out["server_time"] = time.time()
     return out
 
@@ -178,13 +187,29 @@ def ev_override(action):
     if action == "skip":
         session = _load(SESSION)
         ov = {"mode": "normal", "ts": time.time(), "session": session["start"] if session else "next"}
-        tmp = EV_OVERRIDE + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(ov, f)
-        os.replace(tmp, EV_OVERRIDE)
+        _write_json(EV_OVERRIDE, ov)
     elif os.path.exists(EV_OVERRIDE):
         os.remove(EV_OVERRIDE)
     return {"ok": True, "override": _load(EV_OVERRIDE), "ev": _load(FILES["ev"])}
+
+
+def _write_json(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    os.replace(tmp, path)
+
+
+def ev_target(kwh):
+    """Store the per-session target (ev.py reads it every loop). ValueError if not allowed."""
+    if (not isinstance(kwh, int) or isinstance(kwh, bool) or not EV_TARGET_MIN <= kwh <= EV_TARGET_MAX
+            or (kwh - EV_TARGET_MIN) % EV_TARGET_STEP):
+        raise ValueError(f"kwh must be {EV_TARGET_MIN}..{EV_TARGET_MAX} in steps of {EV_TARGET_STEP}")
+    _write_json(EV_TARGET, {"kwh": kwh, "ts": time.time()})
+    ev = _load(FILES["ev"])
+    if ev:
+        ev["target_kwh"] = kwh               # show it before ev.py's next loop
+    return {"ok": True, "target_kwh": kwh, "ev": ev}
 
 
 def _local_client(addr):
@@ -243,12 +268,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
-        if path not in ("/api/ev/skip", "/api/ev/resume"):
+        if path not in ("/api/ev/skip", "/api/ev/resume", "/api/ev/target"):
             self._send(404, b"not found", "text/plain")
             return
         key = self.headers.get("X-API-Key", "")
         if not API_KEY or not hmac.compare_digest(key.encode(), API_KEY.encode()):
             self._send(403, b'{"ok": false, "error": "bad or missing API key"}', "application/json")
+            return
+        if path == "/api/ev/target":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                res = ev_target(json.loads(self.rfile.read(min(n, 4096)) or b"{}").get("kwh"))
+            except (ValueError, AttributeError) as e:
+                self._send(400, json.dumps({"ok": False, "error": str(e)}).encode(), "application/json")
+                return
+            print(f"ev target: {res['target_kwh']} kWh from {self.client_address[0]}", flush=True)
+            self._send(200, json.dumps(res).encode(), "application/json")
             return
         res = ev_override(path.rsplit("/", 1)[1])
         print(f"ev override: {path} from {self.client_address[0]}", flush=True)

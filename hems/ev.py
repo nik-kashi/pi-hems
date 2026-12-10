@@ -2,8 +2,10 @@
 """EV smart charging: a fixed amount of energy in the cheapest slots.
 
 Each charging session (plug in -> plug out, tracked by the logger in
-/var/lib/hems/charge-session.json) gets EV_TARGET_KWH before plug-in +
-EV_WINDOW_H, in the cheapest 15-min slots:
+/var/lib/hems/charge-session.json) gets the target before plug-in +
+EV_WINDOW_H, in the cheapest 15-min slots. The target is EV_TARGET_KWH unless
+the kiosk set another one (/var/lib/hems/ev-target.json, written by web.py,
+POST /api/ev/target); it stays until changed and applies at once:
 
   need   = target - kWh delivered this session
   n      = slots needed at the session's measured power (EV_POWER_KW at first)
@@ -55,6 +57,7 @@ from ev_guard import EvGuard
 PRICES = "/var/lib/hems/prices.json"
 SESSION = "/var/lib/hems/charge-session.json"
 OVERRIDE = "/var/lib/hems/ev-override.json"
+TARGET = "/var/lib/hems/ev-target.json"
 STATE = "/run/hems/ev.json"
 CHARGER = "/run/hems/charger.json"   # logger: live session incl. its peak power
 DISPLAY = "/run/hems/state.json"     # display: SolarFlow values (battery grid charging)
@@ -118,9 +121,18 @@ def plan(now, deadline, need_kwh, power_kw, price):
     return sorted(ranked[:n]), slots
 
 
-def decide(now, live, session, override, price, max_w=0):
+def target_kwh():
+    """The kiosk's target if valid, else EV_TARGET_KWH."""
+    kwh = (load(TARGET) or {}).get("kwh")
+    if isinstance(kwh, (int, float)) and C.EV_TARGET_MIN <= kwh <= C.EV_TARGET_MAX:
+        return kwh
+    return C.EV_TARGET_KWH
+
+
+def decide(now, live, session, override, price, max_w=0, target=None):
     """(amps, state dict) for this moment."""
-    st = {"ts": time.time(), "dry_run": C.EV_DRY_RUN, "target_kwh": C.EV_TARGET_KWH,
+    target = C.EV_TARGET_KWH if target is None else target
+    st = {"ts": time.time(), "dry_run": C.EV_DRY_RUN, "target_kwh": target,
           "override": override, "slots": []}
     plugged = live["mode3"][:1] not in ("A", "")
     if not plugged or session is None:
@@ -129,7 +141,7 @@ def decide(now, live, session, override, price, max_w=0):
     start = datetime.fromisoformat(session["start"])
     deadline = start + timedelta(hours=C.EV_WINDOW_H)
     delivered = (live["energy_wh"] - session["start_wh"]) / 1000
-    need = C.EV_TARGET_KWH - delivered
+    need = target - delivered
     power = (max_w or 0) / 1000
     power = min(power, C.EV_POWER_KW) if power > 2 else C.EV_POWER_KW
     st.update(session_start=session["start"], deadline=deadline.isoformat(timespec="seconds"),
@@ -138,7 +150,7 @@ def decide(now, live, session, override, price, max_w=0):
         st.update(mode="normal", why="skipped from the kiosk: normal charging")
         return C.EV_MAX_A, st
     if need <= 0.05:
-        st.update(mode="done", why=f"{C.EV_TARGET_KWH} kWh charged")
+        st.update(mode="done", why=f"{target} kWh charged")
         return 0, st
     if now >= deadline:
         st.update(mode="late", why="deadline passed: charging until the target")
@@ -189,7 +201,8 @@ class Controller:
                 os.remove(OVERRIDE)
                 log("skip cleared (car unplugged)")
         live_session = (load(CHARGER) or {}).get("session") or {}
-        amps, st = decide(now, live, session, self.override(session), prices(), live_session.get("max_w"))
+        amps, st = decide(now, live, session, self.override(session), prices(), live_session.get("max_w"),
+                            target_kwh())
         # fuse guard: the HEMS is the charger's load balancer
         try:
             p1 = devices.read_p1()
@@ -210,7 +223,7 @@ class Controller:
             if gwhy != "plan":
                 log(f"guard: {wanted} A wanted, {amps} A allowed ({gwhy})")
             log(f"{st['mode']}: {amps} A ({st['why']}"
-                + (f", {st.get('delivered_kwh')}/{C.EV_TARGET_KWH} kWh, {len(st['slots'])} slots planned" if st["mode"] == "smart" else "")
+                + (f", {st.get('delivered_kwh')}/{st['target_kwh']} kWh, {len(st['slots'])} slots planned" if st["mode"] == "smart" else "")
                 + ")" + (" [dry run]" if C.EV_DRY_RUN else ""))
             self.last = (amps, st["mode"])
         if not C.EV_DRY_RUN and (amps != self.sent or time.time() - self.last_write >= C.EV_WRITE_S):
@@ -264,7 +277,7 @@ def main():
     signal.signal(signal.SIGTERM, ctl.release)
     signal.signal(signal.SIGINT, ctl.release)
     log(f"EV smart charging started ({'DRY-RUN' if C.EV_DRY_RUN else 'LIVE'}): "
-        f"{C.EV_TARGET_KWH} kWh within {C.EV_WINDOW_H} h of plug-in")
+        f"{target_kwh()} kWh within {C.EV_WINDOW_H} h of plug-in")
     while True:
         t0 = time.monotonic()
         try:

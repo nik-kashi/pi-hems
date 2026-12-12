@@ -1,5 +1,5 @@
 [Unit]
-Description=HEMS TFT status display
+Description=HEMS live state for the web page (+ TFT status screen if present)
 After=network-online.target
 Wants=network-online.target
 

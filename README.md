@@ -14,7 +14,7 @@ First goal: optimise charging and discharging of a **Zendure SolarFlow 2400 Pro*
 | Part | Notes |
 |---|---|
 | Raspberry Pi 3 Model B+ | DietPi 64-bit (Debian 13 Trixie), Ethernet only, 32 GB microSD (since 2026-12-12; the first card died) |
-| 3.5" SPI TFT (ILI9486) | removed 2026-12-12; was a 480x320 portrait status display (`display.py`, `piscreen` overlay). The web page and the kiosk replace it |
+| 3.5" SPI TFT (ILI9486) | removed 2026-12-12; was a 480x320 portrait status display (`piscreen` overlay). `display.py` still runs headless for the web page's live state |
 | Zendure SolarFlow 2400 Pro | + 2 extra battery packs, local zenSDK HTTP API |
 | Alfen Eve (NG910, 3-phase, 16 A) | EV charger; OCPP stays with Joulo, Modbus TCP read by the Pi (EMS data source 1 = meter + EMS, socket balancing 0 = read only) |
 | Zendure Smart Meter P1 | reads the DSMR P1 port, local HTTP API, 3-phase |
@@ -60,7 +60,7 @@ The planner solves this over the whole known price horizon (up to ~44 h after
 |---|---|
 | `devices.py` | Read P1 meter and SolarFlow over the local API |
 | `tibber.py` | Fetch Tibber 15-min prices, cache in `/var/lib/hems/prices.json`, background refresh; price archive `prices-YYYY-MM.csv` with backfill |
-| `display.py` | Status screen: 2x2 Solar/Grid/Battery/Home tiles with energy-flow arrows, weather, price chart (today + tomorrow, coloured by plan), plan, CPU/RAM/disk; dims between sunset and sunrise |
+| `display.py` | Live state for the web page (`/run/hems/state.json`: P1 + SolarFlow every 2 s, energy flow, weather, CPU/RAM/disk); runs headless without the TFT. Status screen when `/dev/fb1` exists: 2x2 Solar/Grid/Battery/Home tiles with energy-flow arrows, weather, price chart (today + tomorrow, coloured by plan), plan, CPU/RAM/disk; dims between sunset and sunrise |
 | `weather.py` | Current temperature + weather code from Open-Meteo (no key), every 15 min |
 | `alfen.py` | Read-only Modbus TCP client for the Alfen Eve charger (power, phase currents, Mode 3 state, current limits, lifetime kWh); one persistent connection, rediscovers the charger on the /24 |
 | `logger.py` | Samples every 5 s; 15-min energy totals by operating mode plus energy, peak and time above 25 A per phase in `/var/lib/hems/energy-YYYY-MM.csv`. A restart continues the running interval. Also samples the EV charger: `car_wh`/`car_max_w` per 15 min, live values in `/run/hems/charger.json`, finished sessions in `/var/lib/hems/charge-sessions.csv` |
@@ -132,7 +132,7 @@ cp -a etc/systemd/system/hems-* /etc/systemd/system/
 cp -a etc/ssh/sshd_config.d/00-hems-keyonly.conf /etc/ssh/sshd_config.d/
 apt install python3 python3-pil python3-numpy python3-scipy fonts-dejavu-core avahi-daemon
 systemctl daemon-reload; systemctl restart ssh
-systemctl enable --now hems-hdmi-off hems-backup.timer hems-logger hems-planner hems-executor hems-ev hems-web
+systemctl enable --now hems-hdmi-off hems-backup.timer hems-display hems-logger hems-planner hems-executor hems-ev hems-web
 ```
 
 ## Findings

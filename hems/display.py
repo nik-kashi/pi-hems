@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""HEMS status screen for the 3.5in SPI TFT (/dev/fb1, 480x320 RGB565 landscape panel).
+"""HEMS live state + status screen for the 3.5in SPI TFT (/dev/fb1, 480x320 RGB565 landscape panel).
+
+Polls the P1 meter and SolarFlow every 2 s and publishes /run/hems/state.json
+(energy flow, weather, CPU/RAM/disk) for the web page. Without a TFT
+(/dev/fb1 missing, e.g. the HEMS Pi since 2026-12-12) it runs headless and
+only publishes the state; the screen is drawn again as soon as /dev/fb1 exists.
 
 Drawn on a 320x480 portrait canvas, rotated 90 deg clockwise onto the panel.
 Dims automatically between sunset and sunrise.
@@ -559,7 +564,11 @@ def main():
             level = float(os.environ["HEMS_FORCE_LEVEL"])
         values, res = poll(), r.sample()
         publish_state(values, res)
-        to_fb(render(values, res, now), level)
+        if os.path.exists(FBDEV):
+            try:
+                to_fb(render(values, res, now), level)
+            except OSError:
+                pass
         time.sleep(REFRESH_S)
 
 

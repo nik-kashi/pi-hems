@@ -13,8 +13,8 @@ First goal: optimise charging and discharging of a **Zendure SolarFlow 2400 Pro*
 
 | Part | Notes |
 |---|---|
-| Raspberry Pi 3 Model B+ | DietPi 64-bit (Debian 13 Trixie), Ethernet only, 16 GB microSD |
-| 3.5" SPI TFT (ILI9486) | 480x320, `piscreen` overlay, used in portrait as a status display (touch not used) |
+| Raspberry Pi 3 Model B+ | DietPi 64-bit (Debian 13 Trixie), Ethernet only, 32 GB microSD (since 2026-12-12; the first card died) |
+| 3.5" SPI TFT (ILI9486) | removed 2026-12-12; was a 480x320 portrait status display (`display.py`, `piscreen` overlay). The web page and the kiosk replace it |
 | Zendure SolarFlow 2400 Pro | + 2 extra battery packs, local zenSDK HTTP API |
 | Alfen Eve (NG910, 3-phase, 16 A) | EV charger; OCPP stays with Joulo, Modbus TCP read by the Pi (EMS data source 1 = meter + EMS, socket balancing 0 = read only) |
 | Zendure Smart Meter P1 | reads the DSMR P1 port, local HTTP API, 3-phase |
@@ -111,15 +111,28 @@ per day (about 300 KB); after 60 days only the first archive of each month is
 kept. The stick is mounted only while the backup runs. Result:
 `journalctl -u hems-backup`; run one now: `systemctl start hems-backup`.
 
-Restore on a fresh DietPi card:
+Restore on a fresh DietPi card (done for real on 2026-12-12, about 15 minutes):
+
+1. Flash the DietPi RPi234 ARMv8 image. Before the first boot, set in
+   `dietpi.txt` on the card: `AUTO_SETUP_AUTOMATED=1`,
+   `AUTO_SETUP_NET_HOSTNAME=hems`, `AUTO_SETUP_TIMEZONE=Europe/Amsterdam`,
+   `AUTO_SETUP_SSH_SERVER_INDEX=-2` (OpenSSH), `AUTO_SETUP_SSH_PUBKEY=<your key>`;
+   append `boot/config.txt.snippet` to `config.txt`.
+2. Boot with the stick in; first-run setup takes ~5 min (two reboots). The
+   router's DHCP reservation gives it the same IP.
+3. Restore. Copying selectively keeps the fresh card's boot and network config:
 
 ```
-mount /dev/disk/by-label/HEMS-BACKUP /mnt
-tar -xzf /mnt/hems/hems-YYYY-MM-DD.tar.gz -C /
-umount /mnt
+mount -o ro /dev/disk/by-label/HEMS-BACKUP /mnt
+mkdir /root/restore && tar -xzf /mnt/hems/hems-YYYY-MM-DD.tar.gz -C /root/restore
+umount /mnt; cd /root/restore
+cp -a etc/hems /etc/; cp -a var/lib/hems /var/lib/; cp -a opt/hems /opt/
+cp -a usr/local/bin/hems-* /usr/local/bin/
+cp -a etc/systemd/system/hems-* /etc/systemd/system/
+cp -a etc/ssh/sshd_config.d/00-hems-keyonly.conf /etc/ssh/sshd_config.d/
 apt install python3 python3-pil python3-numpy python3-scipy fonts-dejavu-core avahi-daemon
-systemctl daemon-reload
-systemctl enable --now hems-hdmi-off hems-backup.timer hems-display hems-logger hems-planner hems-executor hems-web
+systemctl daemon-reload; systemctl restart ssh
+systemctl enable --now hems-hdmi-off hems-backup.timer hems-logger hems-planner hems-executor hems-ev hems-web
 ```
 
 ## Findings

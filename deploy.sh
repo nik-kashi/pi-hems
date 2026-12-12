@@ -19,7 +19,9 @@ ssh "$HOST" '
   systemctl daemon-reload
   systemctl enable -q --now hems-hdmi-off
   systemctl enable -q --now hems-backup.timer
-  for s in hems-display hems-logger hems-planner hems-executor hems-ev hems-web; do systemctl enable -q "$s"; systemctl restart "$s"; done
+  # no TFT on the HEMS Pi since 2026-12-12; display.py stays in the repo for a separate display
+  systemctl disable -q --now hems-display 2>/dev/null || true
+  for s in hems-logger hems-planner hems-executor hems-ev hems-web; do systemctl enable -q "$s"; systemctl restart "$s"; done
   sleep 3
-  systemctl is-active hems-display hems-logger hems-planner hems-executor hems-ev hems-web
+  systemctl is-active hems-logger hems-planner hems-executor hems-ev hems-web
 '

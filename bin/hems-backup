@@ -26,6 +26,8 @@ if [ ! -e "$DEV" ]; then
   echo "backup stick '$LABEL' not found - nothing backed up" >&2
   exit 1
 fi
+exec 9>/run/lock/hems-usb.lock   # shared with hems-sync
+flock -w 300 9
 list=()
 for p in "${PATHS[@]}"; do [ -e "$p" ] && list+=("${p#/}"); done
 

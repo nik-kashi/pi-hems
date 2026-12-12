@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Keeps /var/lib/hems (energy log, decisions, prices, EV settings) on the USB
+# stick HEMS-BACKUP, because with a read-only SD card (hems-ro) it lives in RAM.
+#
+#   hems-sync restore   at boot, before the HEMS services (hems-data.service)
+#   hems-sync save      every hour (hems-sync.timer) and at shutdown
+#
+# The stick copy is the source of truth at boot, in both modes. A power cut
+# loses at most the last hour. 'save' refuses until a restore succeeded in
+# this boot, so an old copy can never overwrite newer data on the stick.
+# The stick is mounted only while copying.
+set -euo pipefail
+DEV=/dev/disk/by-label/HEMS-BACKUP
+MNT=/mnt/hems-backup
+DATA=/var/lib/hems
+LIVE=live/var/lib/hems          # on the stick
+CLOCK=live/clock                # time of the last save (no RTC on the Pi)
+DONE=/run/hems-sync.restored
+
+exec 9>/run/lock/hems-usb.lock   # shared with hems-backup
+flock -w 300 9
+
+mount_stick() {
+  mkdir -p "$MNT"
+  mount -o "$1,noatime" "$DEV" "$MNT"
+  trap 'cd /; sync; umount "$MNT"' EXIT
+}
+
+case "${1:-}" in
+restore)
+  for _ in $(seq 30); do [ -e "$DEV" ] && break; sleep 1; done
+  if [ ! -e "$DEV" ]; then
+    echo "stick HEMS-BACKUP not found: running on the SD card's (old) copy of $DATA." \
+         "Hourly saves are off until 'hems-sync restore' succeeds." >&2
+    exit 0
+  fi
+  mount_stick ro
+  if [ -d "$MNT/$LIVE" ]; then
+    rsync -a --delete "$MNT/$LIVE/" "$DATA/"
+    saved=$(cat "$MNT/$CLOCK" 2>/dev/null || echo 0)
+    if [ "$saved" -gt "$(date +%s)" ]; then
+      date -s "@$saved" > /dev/null
+      echo "clock moved forward to the last save"
+    fi
+    echo "restored $DATA from the stick (saved $(date -d "@$saved" '+%F %T'))"
+  else
+    echo "no copy on the stick yet; keeping $DATA as it is"
+  fi
+  touch "$DONE"
+  ;;
+save)
+  if [ ! -e "$DONE" ]; then
+    echo "no successful restore in this boot - not saving (run 'hems-sync restore' first;" \
+         "it replaces $DATA with the stick copy)" >&2
+    exit 1
+  fi
+  [ -e "$DEV" ] || { echo "stick HEMS-BACKUP not found - nothing saved" >&2; exit 1; }
+  mount_stick rw
+  mkdir -p "$MNT/$LIVE"
+  rsync -a --delete --exclude='*.tmp' "$DATA/" "$MNT/$LIVE/"
+  date +%s > "$MNT/$CLOCK"
+  echo "saved $DATA ($(du -sh "$DATA" | cut -f1)) to the stick"
+  ;;
+*)
+  echo "usage: hems-sync restore|save" >&2
+  exit 2
+  ;;
+esac

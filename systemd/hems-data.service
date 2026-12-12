@@ -1,0 +1,14 @@
+[Unit]
+Description=HEMS data: restore /var/lib/hems from the USB stick at boot, save it at shutdown
+After=local-fs.target
+Before=hems-display.service hems-logger.service hems-planner.service hems-executor.service hems-ev.service hems-web.service hems-sync.service hems-backup.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/hems-sync restore
+ExecStop=/usr/local/bin/hems-sync save
+TimeoutSec=180
+
+[Install]
+WantedBy=multi-user.target

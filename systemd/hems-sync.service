@@ -1,0 +1,7 @@
+[Unit]
+Description=Save /var/lib/hems (RAM) to the USB stick
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hems-sync save
+IOSchedulingClass=idle

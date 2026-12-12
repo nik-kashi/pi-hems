@@ -1,0 +1,50 @@
+#!/bin/sh
+# init= for the HEMS Pi (cmdline.txt: init=/usr/local/bin/hems-overlay-init,
+# switched by hems-ro). Puts a RAM overlay over the SD card, then starts
+# systemd: the SD card is never written, every change lands in RAM and is
+# gone after a reboot. /var/lib/hems is kept on the USB stick by hems-sync.
+#
+#   /                  overlay (SD + RAM)
+#   /media/root-ro     the SD card root, read-only (hems-persist writes to it)
+#   /media/root-rw     the RAM layer (upper/ = everything changed since boot)
+#
+# Anything going wrong here boots normally with the SD card read-write, so
+# the HEMS keeps running. Emergency off from another computer: remove the
+# init=... word from cmdline.txt on the card's boot partition.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+SIZE=256m
+
+log() { echo "hems-overlay-init: $*" > /dev/kmsg 2>/dev/null; }
+normal_boot() { log "$1 - booting with the SD card read-write"; exec /sbin/init; }
+
+mount -t proc proc /proc 2>/dev/null
+modprobe overlay; ok=$?
+umount /proc 2>/dev/null
+[ "$ok" = 0 ] || normal_boot "no overlay module"
+
+# The kernel mounted the SD root read-only (no 'rw' in cmdline.txt).
+mount -t tmpfs -o size=1m,mode=0755 hems-init /mnt || normal_boot "tmpfs on /mnt failed"
+mkdir /mnt/lower /mnt/rw /mnt/new
+mount --bind / /mnt/lower
+mount -t tmpfs -o size=$SIZE,mode=0755 hems-rw /mnt/rw
+mkdir /mnt/rw/upper /mnt/rw/work
+if ! mount -t overlay -o lowerdir=/mnt/lower,upperdir=/mnt/rw/upper,workdir=/mnt/rw/work hems-root /mnt/new; then
+  umount /mnt/rw; umount /mnt/lower; umount /mnt
+  normal_boot "overlay mount failed"
+fi
+N=/mnt/new
+
+# fstab for this boot only (it lands in RAM): no SD root (no fsck, no
+# remount), no swap file, boot partition read-only.
+awk '$2 == "/" || $3 == "swap" { print "#hems-ro# " $0; next }
+     $2 == "/boot/firmware"    { $4 = $4 ",ro" }
+     { print }' /etc/fstab > $N/etc/fstab
+
+mkdir -p $N/media/root-ro $N/media/root-rw
+mount --move /mnt/lower $N/media/root-ro
+mount --move /mnt/rw $N/media/root-rw
+mount --move /dev $N/dev 2>/dev/null
+cd $N
+pivot_root . mnt || normal_boot "pivot_root failed"
+log "SD card read-only, changes in RAM ($SIZE)"
+exec chroot . sh -c 'umount /mnt/mnt; umount /mnt 2>/dev/null || umount -l /mnt; exec /sbin/init'

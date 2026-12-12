@@ -101,6 +101,32 @@ The planner solves this over the whole known price horizon (up to ~44 h after
 - [x] Live since 2026-11-24 13:34 (Zendure app: custom mode, all schedules deleted)
 - [ ] Load forecast instead of fixed house load
 
+## Read-only SD card
+
+Since 2026-12-12 the SD card is read-only (the old card wore out). A small
+init script (`bin/hems-overlay-init`, `init=` in `cmdline.txt`) puts a RAM
+overlay over the card before systemd starts. Everything written goes to RAM
+and is gone after a reboot. The SD card is at `/media/root-ro` (read-only)
+and the RAM layer is at `/media/root-rw`. If the overlay fails, the Pi boots
+normally with the card read-write.
+
+- **Data:** `/var/lib/hems` lives in RAM. `hems-sync` keeps it in
+  `live/var/lib/hems` on the HEMS-BACKUP stick. `hems-data.service` restores
+  it at boot before the HEMS services start and saves it at shutdown, and
+  `hems-sync.timer` saves it every hour. A power cut loses at most the last
+  hour. If the stick is missing at boot, the services run on the card's old
+  copy and saves stay off until `hems-sync restore` succeeds, so old data
+  never overwrites the stick.
+- **Deploy:** `deploy.sh` runs `hems-persist`, which copies `/opt/hems`,
+  `/etc/hems`, `/etc/systemd/system` and `/usr/local/bin` from RAM to the
+  card. For other files, run `hems-persist /path/to/file`.
+- **Maintenance** (e.g. `apt upgrade`): `hems-ro off && reboot`, do the work,
+  then `hems-ro on && reboot`. `hems-ro` on its own shows the status.
+- **Emergency off** from another computer: remove
+  `init=/usr/local/bin/hems-overlay-init` from `cmdline.txt` on the card's
+  boot partition.
+- There is no swap while the card is read-only (RAM use is about 200 of 954 MB).
+
 ## Backup and restore
 
 A USB stick labelled `HEMS-BACKUP` (ext4) in the Pi gets a nightly backup at

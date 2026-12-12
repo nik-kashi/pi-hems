@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# With a read-only SD card (hems-ro), changes live in RAM and are gone after
+# a reboot. This copies them to the SD card so they stay:
+#   hems-persist              the HEMS code, config, units and scripts (deploy.sh runs this)
+#   hems-persist PATH...      other files or directories, e.g. /etc/ssh/sshd_config.d
+# Does nothing when the SD card is read-write.
+set -euo pipefail
+RO=/media/root-ro
+if [ "$(findmnt -no FSTYPE /)" != overlay ]; then
+  echo "SD card is read-write - nothing to persist"
+  exit 0
+fi
+[ $# -gt 0 ] || set -- /opt/hems /etc/hems /etc/systemd/system /usr/local/bin
+
+mount -o remount,rw "$RO"
+trap 'sync; mount -o remount,ro "$RO"' EXIT
+for p in "$@"; do
+  p=$(realpath -s "$p")
+  if [ -d "$p" ]; then
+    mkdir -p "$RO$p"
+    rsync -a --delete --exclude=__pycache__ "$p/" "$RO$p/"
+  else
+    mkdir -p "$RO$(dirname "$p")"
+    rsync -a "$p" "$RO$p"
+  fi
+  echo "persisted $p"
+done

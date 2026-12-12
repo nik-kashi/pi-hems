@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Read-only SD card for the HEMS Pi (see hems-overlay-init).
+#   hems-ro          status
+#   hems-ro off      SD read-write from the next boot (e.g. for apt upgrade)
+#   hems-ro on       SD read-only from the next boot, all writes go to RAM
+# 'on'/'off' take effect after a reboot. While read-only, deploy.sh copies
+# new code to the SD with hems-persist, and hems-sync keeps /var/lib/hems on
+# the USB stick (hourly + at shutdown).
+set -euo pipefail
+CMDLINE=/boot/firmware/cmdline.txt
+INIT=init=/usr/local/bin/hems-overlay-init
+
+now=$(findmnt -no FSTYPE /)
+if grep -qF " $INIT" "$CMDLINE"; then next=on; else next=off; fi
+
+case "${1:-status}" in
+status)
+  if [ "$now" = overlay ]; then
+    echo "now:       SD read-only, $(df -h --output=used /media/root-rw | tail -1 | tr -d ' ') changed in RAM"
+  else
+    echo "now:       SD read-write"
+  fi
+  echo "next boot: read-only $next"
+  if [ -e /run/hems-sync.restored ]; then
+    echo "data:      restored at boot; last save: $(journalctl -q -u hems-sync -u hems-data -n 1 -o short-iso --grep saved 2>/dev/null | cut -c1-19 || true)"
+  else
+    echo "data:      WARNING not restored from the stick in this boot, saves are off"
+  fi
+  ;;
+on|off)
+  if [ "$1" = "$next" ]; then echo "already $1 for the next boot"; exit 0; fi
+  if findmnt -no OPTIONS /boot/firmware | grep -q '^ro'; then
+    mount -o remount,rw /boot/firmware
+    trap 'sync; mount -o remount,ro /boot/firmware' EXIT
+  fi
+  if [ "$1" = on ]; then
+    sed -i "1s|\$| $INIT|" "$CMDLINE"
+  else
+    sed -i "s| $INIT||" "$CMDLINE"
+  fi
+  echo "read-only $1 from the next boot: run 'reboot'"
+  ;;
+*)
+  echo "usage: hems-ro [status|on|off]" >&2
+  exit 2
+  ;;
+esac

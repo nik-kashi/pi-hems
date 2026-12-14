@@ -13,7 +13,15 @@ fi
 [ $# -gt 0 ] || set -- /opt/hems /etc/hems /etc/systemd/system /usr/local/bin
 
 mount -o remount,rw "$RO"
-trap 'sync; mount -o remount,ro "$RO"' EXIT
+# rsync replaces files, and the overlay can still hold the old (deleted) inodes:
+# the ro remount then fails with "busy" until the inode cache is dropped.
+back_ro() {
+  sync
+  mount -o remount,ro "$RO" 2>/dev/null && return
+  echo 2 > /proc/sys/vm/drop_caches
+  mount -o remount,ro "$RO" || echo "WARNING: SD card still read-write - run: sync; echo 2 > /proc/sys/vm/drop_caches; mount -o remount,ro $RO" >&2
+}
+trap back_ro EXIT
 for p in "$@"; do
   p=$(realpath -s "$p")
   if [ -d "$p" ]; then

@@ -146,6 +146,9 @@ def read_solarflow():
         "ac_mode": p["acMode"],                    # 1 = input (charge), 2 = output
         "min_soc": p["minSoc"] / 10,
         "max_soc": p["socSet"] / 10,
+        # socStatus 1 = SOC calibration started by the Zendure app/firmware: it charges
+        # from the grid and ignores local limits (seen 2026-12-14, inputLimit 0 -> 2.35 kW)
+        "calibrating": p.get("socStatus") == 1,
         "temp_c": (p["hyperTmp"] - 2731) / 10,
         "packs": len(d.get("packData", [])),
         "ts": time.time(),

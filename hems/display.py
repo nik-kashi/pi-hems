@@ -378,7 +378,9 @@ def energy_section(d, v):
         stacked_tile(d, "solar", "Solar", lambda dd, x, y, c: icon_sun(dd, x + 7, y + 7, c, r=3, ray=6.5),
                      YELLOW, sf["solar_w"], f"{len(strings)} strings" if strings else "",
                      strings, STRING_COL, STRING_TXT, sf_ok)
-        if sf["bat_charge_w"] > 0:
+        if sf.get("calibrating"):
+            bsub = f"calibrating {sf['bat_charge_w']} W"
+        elif sf["bat_charge_w"] > 0:
             bsub = f"charging {sf['bat_charge_w']} W"
         elif sf["bat_discharge_w"] > 0:
             bsub = f"discharging {sf['bat_discharge_w']} W"

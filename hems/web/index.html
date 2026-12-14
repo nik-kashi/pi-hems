@@ -188,7 +188,7 @@ function tile(key, label, col, value, unit, ok, extra) {
     ${ok ? '' : `<text x="${x + 106}" y="${y + 20}" fill="${C.red}" font-size="10" text-anchor="end">offline</text>`}
     <text x="${x + 106}" y="${y + (extra && extra.parts ? 52 : 60)}" text-anchor="end" fill="${ok ? C.fg : C.muted}"
       font-size="${extra && extra.parts ? 22 : 26}" font-weight="700">${esc(value)}<tspan font-size="13" font-weight="400"> ${unit}</tspan></text>
-    ${extra && extra.sub ? `<text x="${x + 10}" y="${y + 82}" fill="${C.muted}" font-size="11">${esc(extra.sub)}</text>` : ''}
+    ${extra && extra.sub ? `<text x="${x + 10}" y="${y + 82}" fill="${extra.subColor || C.muted}" font-size="11">${esc(extra.sub)}</text>` : ''}
     ${extra && extra.parts ? stacked(x, y, extra.parts, extra.cols) : ''}`;
 }
 function stacked(x, y, parts, cols) {
@@ -235,8 +235,9 @@ function renderFlow(s) {
   if (sf) {
     const st = sf.strings_w || [];
     g += tile('solar', 'Solar', C.solar, sf.solar_w, 'W', true, { tag: st.length ? `${st.length} strings` : '', parts: st, cols: STRING });
-    const bsub = sf.bat_charge_w > 0 ? `charging ${sf.bat_charge_w} W` : sf.bat_discharge_w > 0 ? `discharging ${sf.bat_discharge_w} W` : 'idle';
-    g += tile('battery', 'Battery', C.battery, sf.soc, '%', true, { sub: bsub });
+    const bsub = sf.calibrating ? `calibrating${sf.bat_charge_w > 0 ? ` · ${sf.bat_charge_w} W` : ''}`
+      : sf.bat_charge_w > 0 ? `charging ${sf.bat_charge_w} W` : sf.bat_discharge_w > 0 ? `discharging ${sf.bat_discharge_w} W` : 'idle';
+    g += tile('battery', 'Battery', C.battery, sf.soc, '%', true, { sub: bsub, subColor: sf.calibrating ? '#f5b544' : null });
   } else {
     g += tile('solar', 'Solar', C.solar, '–', 'W', false) + tile('battery', 'Battery', C.battery, '–', '%', false);
   }

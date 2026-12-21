@@ -37,6 +37,44 @@ whether commands are actually sent.
 
 ## Planner
 
+Two planners run every slot. Until `PLANNER_V2_FROM` (2026-12-25) v1 is live
+and v2 runs in shadow; from that date v2 is live and v1 is the shadow. The live
+plan goes to `/run/hems/plan.json` (the executor follows it), the other to
+`/run/hems/plan-shadow.json`; the web page shows both, and
+`/var/lib/hems/plan-compare-YYYY-MM.csv` logs both side by side.
+
+### v2: self-consumption (from 2026-12-25)
+
+Built for the end of saldering (2027-01-01): Tibber then pays only the spot
+price (the `energy` part of the price) for exports, while an imported kWh costs
+1.21 x spot + EUR 0.1357. So a kWh used in the house is worth 16-18 ct more
+than one exported. v2 plans six flows per slot against a **house load
+forecast** and a **solar forecast** (`forecast.py`):
+
+```
+minimise  sum p_t (g - eta_pv sh - dh) - x_t (eta_pv sx + dx) + wear (dh + dx) - V_end SOC_end
+SOC_t = SOC_t-1 + eta_c g + eta_s sb - (dh + dx) / eta_d      minSoc <= SOC <= socSet
+eta_pv sh + dh <= house load forecast    sb + sh + sx <= solar forecast
+eta_pv (sh + sx) + dh + dx <= 1.6 kW     g <= 2 kW (fuse guard)
+```
+
+g grid -> battery, sb/sh/sx solar -> battery/house/grid, dh/dx battery ->
+house/grid; p = all-in import price; x = export price per slot (the all-in price
+while saldering lasts, then spot). The first slot becomes a mode:
+
+| Mode | SolarFlow (executor) |
+|---|---|
+| CHARGE | acMode 1, inputLimit = planned W (fuse guard) |
+| HOLD | battery idle; with sun acMode 2, outputLimit = min(solar, house): solar feeds the house, the surplus charges the battery; without sun as BYPASS |
+| SELF | zero-export load follower up to 1.6 kW |
+| SELL_SOLAR | outputLimit = min(solar, house + planned export): sells solar directly (e.g. in the morning when the day's surplus will not fit in the battery) |
+| EXPORT | outputLimit = min(1.6 kW, house + planned export) |
+
+An export price <= 0 never exports (SELL_SOLAR acts as HOLD, EXPORT as SELF).
+The proposal behind v2 and its simulation are in `tools/sim/season_sim.py`.
+
+### v1: price arbitrage
+
 Each 15-minute slot gets one mode:
 
 | Mode | Battery |
@@ -65,9 +103,10 @@ The planner solves this over the whole known price horizon (up to ~44 h after
 | `alfen.py` | Read-only Modbus TCP client for the Alfen Eve charger (power, phase currents, Mode 3 state, current limits, lifetime kWh); one persistent connection, rediscovers the charger on the /24 |
 | `logger.py` | Samples every 5 s; 15-min energy totals by operating mode plus energy, peak and time above 25 A per phase in `/var/lib/hems/energy-YYYY-MM.csv`. A restart continues the running interval. Also samples the EV charger: `car_wh`/`car_max_w` per 15 min, live values in `/run/hems/charger.json`, finished sessions in `/var/lib/hems/charge-sessions.csv` |
 | `config.py` | All tunables: device IPs, battery capacity/limits, efficiencies, wear cost, shadow mode |
-| `planner.py` | Linear-program battery plan over all known 15-min prices: CHARGE / BYPASS / DISCHARGE per slot; `hems-plan` prints it |
+| `planner.py` | Linear-program battery plans over all known 15-min prices: v1 (CHARGE / BYPASS / DISCHARGE) and v2 (CHARGE / HOLD / SELF / SELL_SOLAR / EXPORT); live + shadow plan; `hems-plan [--v1\|--v2]` prints them |
+| `forecast.py` | House load forecast (mean of the same slot over the last 7 days at home; holiday days are detected and left out) and solar forecast (last 3 days) from the energy log; `python3 forecast.py` prints them |
 | `guard.py` | Fuse guard: limits grid charging to the spare capacity on the battery's phase (L3, 24 A of 25 A); no P1 data = no grid charging |
-| `executor.py` | Turns the current plan slot into SolarFlow commands (`acMode`, `inputLimit`, `outputLimit`, always `smartMode=1`); while discharging: fixed planned output during saldering, zero-export load follower after it; dry-run by default |
+| `executor.py` | Turns the current plan slot into SolarFlow commands (`acMode`, `inputLimit`, `outputLimit`, always `smartMode=1`); v1: fixed planned output during saldering, zero-export load follower after it; v2 modes follow the house load from the P1 meter (see Planner) |
 | `ev.py` | EV smart charging: each session gets `EV_TARGET_KWH` (40) in the cheapest 15-min slots before plug-in + `EV_WINDOW_H` (24 h); sets the Alfen max current (16 A / 0 A) over Modbus every 10 s; skip from the kiosk = normal charging for that session; fail-open (stops writing -> the charger's 16 A safe current); `EV_DRY_RUN` until socket balancing (2530_02) is on |
 | `ev_guard.py` | Fuse guard for the car: with the Alfen data source on "Energy Management System" the HEMS is the charger's load balancer. Car current = 24 A − highest other load on any phase (P1, car and battery grid charging left out), cuts at once, raises every 20 s, pause below 6 A, 6 A without P1 data; charger safe current 12 A if the HEMS stops |
 | `web.py` + `web/index.html` | Read-only web page on port 80 (`http://hems.home/` via the router DNS, or `http://hems.local/`): energy flow, prices + plan, executor, system; JSON at `/api/state`. Clicking the price chart opens the price history (14 d / 30 d / 90 d / 1 year by month): kWh in (grid charging, solar) and out (used in house, exported), average prices, and profit = saved (battery/solar used in the house × full price) + earned (export × all-in price during saldering, then × `EXPORT_PRICE` from config) − grid charging − battery wear; JSON at `/api/history`. EV API: `GET /api/ev`, `POST /api/ev/skip` and `/api/ev/resume` with header `X-API-Key` (`HEMS_API_KEY` in `/etc/hems/secrets.env`) |
@@ -99,7 +138,10 @@ The planner solves this over the whole known price horizon (up to ~44 h after
 - [x] Executor (dry-run): commands logged, not sent
 - [x] P1 export sign verified (export = negative `total_power`)
 - [x] Live since 2026-11-24 13:34 (Zendure app: custom mode, all schedules deleted)
-- [ ] Load forecast instead of fixed house load
+- [x] Load forecast instead of fixed house load (planner v2, shadow from 2026-12-21, live 2026-12-25)
+- [ ] Solar forecast from the weather (Open-Meteo tilted irradiance x a factor learned from the log)
+- [ ] Daily regime label (DARK / SHOULDER / SUNNY) with guard rails
+- [ ] Confirm on the device: in acMode 2, solar above outputLimit charges the battery (HOLD, SELL_SOLAR)
 
 ## Read-only SD card
 

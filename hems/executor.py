@@ -4,8 +4,19 @@
 Modes -> device properties (always with smartMode=1, so nothing is written
 to the device's flash):
   CHARGE     acMode=1 (AC input), inputLimit=planned W, outputLimit=0
+  planner v1:
   BYPASS     acMode=1, inputLimit=0, outputLimit=0   (solar still charges)
   DISCHARGE  acMode=2 (AC output), inputLimit=0, outputLimit=follows load
+  planner v2 (outputLimit always follows the house load, from the P1 meter):
+  HOLD       battery idle. With sun: acMode=2, outputLimit = min(solar, house),
+             so solar feeds the house and only the surplus charges the battery.
+             Without sun: as BYPASS.
+  SELF       zero-export load follower up to DISCHARGE_MAX_W (battery + solar)
+  SELL_SOLAR outputLimit = min(solar, house + planned export): solar goes to
+             the house and the grid, the battery does not discharge
+  EXPORT     outputLimit = min(DISCHARGE_MAX_W, house + planned export)
+  A slot with an export price <= 0 never exports: SELL_SOLAR acts as HOLD,
+  EXPORT as SELF.
 
 DISCHARGE while net metering lasts (slot "export": true): outputLimit = planned
 W, whatever the house uses; the rest is exported (worth the all-in price).
@@ -45,21 +56,23 @@ def log(msg):
 
 
 def current_slot():
-    """(mode, planned_w, reason, export) for now; BYPASS if no valid plan."""
+    """(mode, planned_w, reason, export, export_price) for now; BYPASS if no valid plan.
+    export_price is None for planner v1 plans."""
     try:
         with open(PLAN_FILE) as f:
             plan = json.load(f)
     except Exception:
-        return "BYPASS", 0, "no plan", False
+        return "BYPASS", 0, "no plan", False, None
     created = datetime.fromisoformat(plan["created"])
     if time.time() - created.timestamp() > C.PLAN_STALE_S:
-        return "BYPASS", 0, "plan stale", False
+        return "BYPASS", 0, "plan stale", False, None
     now = datetime.now().astimezone()
     for s in plan["slots"]:
         start = datetime.fromisoformat(s["start"])
         if start.timestamp() <= now.timestamp() < start.timestamp() + C.SLOT_MIN * 60:
-            return s["mode"], s["power_w"], "plan", bool(s.get("export"))
-    return "BYPASS", 0, "slot not in plan", False
+            return (s["mode"], s["power_w"], plan.get("planner", "v1"), bool(s.get("export")),
+                    s.get("export_price"))
+    return "BYPASS", 0, "slot not in plan", False, None
 
 
 class Executor:
@@ -70,6 +83,7 @@ class Executor:
         self.last_write = 0.0
         self.mode = None
         self.out_cmd = 0          # our own running output setpoint
+        self.solar_feed = False   # HOLD: solar high enough to feed the house (hysteresis)
         self.guard = ChargeGuard()
 
     # -- device io ----------------------------------------------------------
@@ -109,15 +123,55 @@ class Executor:
             p1, p1_ok = None, False
 
         self.guard.observe(time.time(), p1["phases_w"][C.BATTERY_PHASE] if p1 else None,
-                           p1["msg"] if p1 else None, p["gridInputPower"], p["outputHomePower"])
+                           p1["msg"] if p1 else None, p["gridInputPower"], devices.ac_out(p))
 
-        mode, planned_w, why, export = current_slot()
+        mode, planned_w, why, export, x = current_slot()
         if mode != self.mode:
-            log(f"mode {self.mode} -> {mode} ({why}, planned {planned_w} W, SOC {p['electricLevel']}%)")
+            log(f"mode {self.mode} -> {mode} ({why}, planned {planned_w} W, SOC {p['electricLevel']}%"
+                + (f", export price {x:.3f}" if x is not None else "") + ")")
             self.mode = mode
             self.out_cmd = 0
 
-        if mode == "CHARGE":
+        # planner v2: never export when the export price is not positive
+        if x is not None and x <= 0:
+            mode = {"SELL_SOLAR": "HOLD", "EXPORT": "SELF"}.get(mode, mode)
+        solar = p["solarInputPower"]
+        solar_ac = solar * C.SOLAR_AC_FRAC
+        out_now = devices.ac_out(p)
+        house = p1["grid_w"] + out_now if p1_ok else None   # house load, lag-independent
+
+        if mode == "HOLD":
+            if solar >= C.HOLD_SOLAR_ON_W:
+                self.solar_feed = True
+            elif solar < C.HOLD_SOLAR_OFF_W:
+                self.solar_feed = False
+            if self.solar_feed and house is not None:
+                self.follow(max(0, min(solar_ac, house - C.TARGET_GRID_W, C.DISCHARGE_MAX_W)),
+                            f"hold: solar {solar} W to the house ({house} W)")
+            else:
+                self.out_cmd = 0
+                self.send({"acMode": 1, "inputLimit": 0, "outputLimit": 0},
+                          "hold" + ("" if self.solar_feed else ": no sun") + ("" if p1_ok else ", P1 stale"))
+
+        elif mode == "SELF":
+            if house is None:
+                self.out_cmd = 0
+                self.send({"acMode": 2, "inputLimit": 0, "outputLimit": 0}, "P1 stale -> no discharge")
+            else:
+                self.follow(max(0, min(C.DISCHARGE_MAX_W, house - C.TARGET_GRID_W)),
+                            f"self-use: grid {p1['grid_w']} W, out {out_now} W")
+
+        elif mode == "SELL_SOLAR":
+            want = planned_w if house is None else house + planned_w
+            self.follow(max(0, min(solar_ac, want, C.DISCHARGE_MAX_W)),
+                        f"sell solar: {solar} W, planned export {planned_w} W")
+
+        elif mode == "EXPORT":
+            want = planned_w if house is None else house + planned_w
+            self.follow(max(0, min(C.DISCHARGE_MAX_W, want)),
+                        f"export {planned_w} W at {x if x is not None else '?'} EUR/kWh, grid {p1['grid_w'] if p1 else '?'} W")
+
+        elif mode == "CHARGE":
             limit = min(planned_w, C.CHARGE_MAX_W)
             limit, gwhy = self.guard.allow(time.time(), limit)
             why = gwhy if gwhy != "plan" else why
@@ -133,7 +187,7 @@ class Executor:
                 self.out_cmd = 0
                 self.send({"acMode": 2, "inputLimit": 0, "outputLimit": 0}, "P1 stale -> no discharge")
             else:
-                actual_out = p["outputHomePower"]
+                actual_out = out_now
                 house = p1["grid_w"] + actual_out          # load estimate, lag-independent
                 target = int(max(0, min(cap, house - C.TARGET_GRID_W)))
                 # wait until the device has ramped and the (slower) P1 has caught
@@ -149,6 +203,15 @@ class Executor:
             self.send({"acMode": 1, "inputLimit": 0, "outputLimit": 0}, why)
 
         self.publish(mode, planned_w, p, p1, export)
+
+    def follow(self, target, why):
+        """acMode 2 with outputLimit moving to target. After each change wait until
+        the device has ramped and the (slower) P1 has caught up before correcting
+        again; changes smaller than DEADBAND_W are skipped."""
+        settled = time.time() - self.last_write >= C.WRITE_MIN_INTERVAL_S
+        if settled and abs(int(target) - self.out_cmd) >= C.DEADBAND_W:
+            self.out_cmd = int(target)
+        self.send({"acMode": 2, "inputLimit": 0, "outputLimit": self.out_cmd}, why)
 
     def publish(self, mode, planned_w, p, p1, export=False):
         state = {

@@ -57,8 +57,10 @@ def font(size, bold=False):
 BG, TILE, FG, MUTED, LINE = (12, 16, 24), (26, 32, 46), (240, 240, 240), (140, 150, 170), (38, 45, 61)
 YELLOW, BLUE, GREEN, WHITE, PURPLE = (255, 200, 60), (90, 160, 255), (80, 210, 120), (223, 228, 238), (220, 120, 220)
 RED = (255, 120, 100)
-MODE_COL = {"CHARGE": (80, 210, 120), "DISCHARGE": (255, 150, 60), "BYPASS": (150, 160, 180)}
+MODE_COL = {"CHARGE": (80, 210, 120), "DISCHARGE": (255, 150, 60), "BYPASS": (150, 160, 180),
+            "HOLD": (150, 160, 180), "SELF": (255, 150, 60), "SELL_SOLAR": (255, 200, 60), "EXPORT": (90, 160, 255)}
 CHART_COL = {"CHARGE": (64, 168, 96), "DISCHARGE": (204, 120, 48), "BYPASS": (120, 70, 125),
+             "HOLD": (120, 70, 125), "SELF": (204, 120, 48), "SELL_SOLAR": (210, 160, 40), "EXPORT": (60, 120, 200),
              "past": (75, 50, 80), "now": (255, 235, 255)}
 
 # tile boxes (x, y) top-left, 116 x 92
@@ -476,7 +478,7 @@ def plan_section(d, y):
         d.text((24, y + 13), "Plan: not available", font=font(14), fill=MUTED)
         return
     s0 = p["slots"][0]
-    col = MODE_COL[s0["mode"]]
+    col = MODE_COL.get(s0["mode"], MODE_COL["BYPASS"])
     d.rounded_rectangle((12, y, W - 12, y + 42), 10, fill=TILE, outline=col, width=2)
     d.text((24, y + 5), s0["mode"] + (f" {s0['power_w']} W" if s0["power_w"] else ""), font=font(14), fill=col)
     if p.get("shadow"):

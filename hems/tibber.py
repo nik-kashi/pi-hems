@@ -29,6 +29,7 @@ QUERY = """{ viewer { homes { currentSubscription { priceInfo(resolution: QUARTE
 
 _lock = threading.Lock()
 _slots = []          # list of (start: datetime aware, total: float, level: str)
+_energy = {}         # start -> 'energy' part of the price (spot, no tax/VAT/markup) or None
 _fetched_at = 0.0
 
 
@@ -53,10 +54,11 @@ def _fetch():
 
 
 def _store(raw, fetched_at=None):
-    global _slots, _fetched_at
+    global _slots, _energy, _fetched_at
     slots = [(datetime.fromisoformat(x["startsAt"]), x["total"], x["level"]) for x in raw]
+    energy = {datetime.fromisoformat(x["startsAt"]): x.get("energy") for x in raw}
     with _lock:
-        _slots, _fetched_at = slots, fetched_at or time.time()
+        _slots, _energy, _fetched_at = slots, energy, fetched_at or time.time()
 
 
 def _load_cache():
@@ -206,6 +208,13 @@ def start(archive=False):
 def slots():
     with _lock:
         return list(_slots)
+
+
+def spot_prices():
+    """{start: energy part of the price} for the known slots. This is what Tibber
+    pays for an exported kWh once saldering has ended (spot, no tax/VAT/markup)."""
+    with _lock:
+        return dict(_energy)
 
 
 def current(now=None):

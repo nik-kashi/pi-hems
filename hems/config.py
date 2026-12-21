@@ -13,9 +13,12 @@ CAPACITY_KWH = 8.16          # built-in 2.40 + 2x AB3000L 2.88 (measured 8.0-8.3
 MIN_SOC = 10                 # % fallback; the planner uses the device minSoc
 MAX_SOC = 97                 # % fallback; the planner uses the device socSet (wear uses these)
 CHARGE_MAX_W = 2000          # AC grid charging limit
-DISCHARGE_MAX_W = 1600       # AC output limit
+DISCHARGE_MAX_W = 1600       # AC output limit: the SolarFlow is plugged into a socket on a
+                             # shared group (no own group), so keep 1.6 kW (not the 2.4 kW it can do)
 ETA_CHARGE = 0.93            # AC -> cells   (to be replaced by measured value)
 ETA_DISCHARGE = 0.93         # cells -> AC   (to be replaced by measured value)
+ETA_SOLAR_DC = 0.97          # solar -> cells (MPPT)
+ETA_SOLAR_AC = 0.95          # solar -> AC output (MPPT + inverter)
 # wear per kWh delivered (AC) = price / lifetime energy. The EUR 2500 paid also
 # covers the solar panels; the battery share is an assumption.
 BATTERY_PRICE_EUR = 2000
@@ -28,8 +31,10 @@ WEAR_CYCLE_LIMITED = round(BATTERY_PRICE_EUR / (CAPACITY_KWH * (MAX_SOC - MIN_SO
 # years, while calendar aging and the electronics will likely end its life
 # after 12-15 years, so part of the cycle budget is never used. Then an
 # extra cycle costs only the capacity it takes away (~EUR 0.015/kWh).
-# Chosen value between the two (user decision 2026-12-10).
-WEAR_EUR_PER_KWH = 0.04
+# 2026-12-10: 0.04 chosen between the two. 2026-12-21 (user decision): 0.02,
+# because after saldering the battery cycles ~0.4-0.7 times a day, so calendar
+# aging, not cycling, ends its life.
+WEAR_EUR_PER_KWH = 0.02
 
 # Net metering (saldering) ends on this date. Before it, an exported kWh is
 # netted against an imported one at the same all-in price (we import far more
@@ -45,12 +50,22 @@ SALDERING_UNTIL = "2027-01-01"
 EXPORT_PRICE = "energy"
 
 # --- house -------------------------------------------------------------------
-# Expected house load per slot. Heat pump keeps load above the discharge limit
-# in peak hours, so v1 assumes the battery can always deliver DISCHARGE_MAX_W.
-# Only limits discharging after saldering ends (before it, export is allowed).
-HOUSE_LOAD_W = 1600
+# Flat house load: planner v1's discharge cap after saldering, and planner v2's
+# fallback when the energy log has fewer than 2 days at home (forecast.py).
+# Measured Nov-Dec 2026: 22.5 kWh/day without the car, ~1.1 kW in peak hours.
+HOUSE_LOAD_W = 900
 
 # --- planner -----------------------------------------------------------------
+# Planner v2 (self-consumption, 2026-12-21): plans grid charging, solar and
+# battery use against a house load forecast and a solar forecast, with the
+# import price (all-in) and the export price per slot (all-in while saldering
+# lasts, then Tibber's spot price = the 'energy' part). Before this date v1 is
+# live and v2 runs in shadow (/run/hems/plan-shadow.json); from it, v2 is live
+# and v1 is the shadow. None = v1 stays live.
+PLANNER_V2_FROM = "2026-12-25"
+LOAD_FC_DAYS = 7             # house load forecast: mean of the same slot over this many days
+SOLAR_FC_DAYS = 3            # solar forecast (until the weather-based one): mean of the last days
+AWAY_DAY_FRACTION = 0.4      # days below this share of a typical day (75th percentile) count as away
 SLOT_MIN = 15
 MIN_ACTION_W = 100           # planned power below this counts as BYPASS
 END_VALUE_QUANTILE = 0.25    # value of energy left at horizon end: this price
@@ -63,6 +78,10 @@ EXECUTOR_DRY_RUN = False
 EXEC_INTERVAL_S = 2          # control loop period
 WRITE_MIN_INTERVAL_S = 6     # settle time after a power change (device ramp + P1 delay)
 TARGET_GRID_W = 10           # discharge aims for this much import (small margin against export)
+SOLAR_AC_FRAC = 0.9          # HOLD / SELL_SOLAR: AC output at most this share of the solar input,
+                             # so the battery does not make up the difference
+HOLD_SOLAR_ON_W = 50         # HOLD feeds solar to the house above this solar input ...
+HOLD_SOLAR_OFF_W = 20        # ... until it drops below this (hysteresis around sunrise/sunset)
 DEADBAND_W = 15              # ignore smaller output corrections
 # fuse guard (guard.py): the meter reports watts, not amps, so keep a margin
 # below the fuse for power factor, low mains voltage and reaction time

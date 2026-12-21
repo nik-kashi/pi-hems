@@ -69,7 +69,7 @@ def sample():
     dc = sum(x["totalVol"] / 100 * s16(x["batcur"]) / 10 for x in sf["packData"])
     s = {
         "ac_in": p["gridInputPower"],
-        "ac_out": p["outputHomePower"],
+        "ac_out": devices.ac_out(p),
         "solar": p["solarInputPower"],
         "dc": dc,
         "soc": p["electricLevel"],

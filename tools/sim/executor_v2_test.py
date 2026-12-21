@@ -51,7 +51,7 @@ class Device:
         to_bat = (self.solar - from_solar / 0.95) * 0.97 if self.soc < C.MAX_SOC else 0.0
         to_bat += self.ac_in * 0.93
         self.soc += (to_bat - from_bat / 0.93) * dt / 3600 / cap_wh * 100
-        self.from_bat, self.curtailed = from_bat, self.soc >= C.MAX_SOC
+        self.from_bat, self.to_bat, self.curtailed = from_bat, to_bat, self.soc >= C.MAX_SOC
         self.p1.append((clock.t, self.load - self.out + self.ac_in))
         clock.t += dt
 
@@ -65,7 +65,8 @@ def run(mode, planned_w=0, x=0.25, secs=120, p1_stale=False, planner="v2", expor
     devices.solarflow_report = lambda: {"sn": "TEST", "properties": {
         **d.props, "gridInputPower": round(d.ac_in), "outputHomePower": round(d.out),
         "electricLevel": round(d.soc), "solarInputPower": round(d.solar),
-        "packInputPower": round(getattr(d, "from_bat", 0) / 0.93)}, "packData": []}
+        "packInputPower": round(getattr(d, "from_bat", 0) / 0.93),
+        "outputPackPower": round(getattr(d, "to_bat", 0))}, "packData": []}
     devices.read_p1 = lambda: {"grid_w": round(d.grid_lagged()), "phases_w": [0, 0, round(d.grid_lagged())],
                                "msg": clock.t, "ts": clock.t - (60 if p1_stale else 0)}
     devices.write_solarflow = lambda sn, props: d.props.update(props) or {"success": True}
@@ -115,6 +116,8 @@ check("CHARGE: grid charging at planned power", r["acMode"] == 1 and r["grid_w"]
 # stale output report in acMode 1 (real reading 2026-12-21 15:06: P1 showed the output had stopped)
 stale = {"acMode": 1, "outputHomePower": 1600, "solarInputPower": 40, "packInputPower": 0, "outputPackPower": 40}
 check("acMode 1 stale 1600 W output: solar charges the battery -> 0", devices.ac_out(stale) == 0, devices.ac_out(stale))
+stale2 = {"acMode": 2, "outputHomePower": 29, "solarInputPower": 37, "packInputPower": 0, "outputPackPower": 37}
+check("acMode 2 outputLimit 0, stale 29 W: all solar in the battery -> 0", devices.ac_out(stale2) == 0, devices.ac_out(stale2))
 live = {"acMode": 2, "outputHomePower": 1600, "solarInputPower": 0, "packInputPower": 1720}
 check("acMode 2 output passed through", devices.ac_out(live) == 1600, devices.ac_out(live))
 

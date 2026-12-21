@@ -133,15 +133,14 @@ def read_p1():
 
 
 def ac_out(p):
-    """AC output to the house (W) from raw SolarFlow properties. In acMode 1 the
-    firmware can keep reporting the last output for a long time (2026-12-21: 1600 W
-    for minutes after a switch from discharge, while the P1 showed the output had
-    stopped), so there it is capped by the DC balance: solar + battery discharge -
-    battery charge (those reports do update)."""
-    out = p["outputHomePower"]
-    if p.get("acMode") == 1:
-        out = min(out, max(0, p["solarInputPower"] + p["packInputPower"] - p.get("outputPackPower", 0)))
-    return out
+    """AC output to the house (W) from raw SolarFlow properties. The firmware can keep
+    reporting the last output: 1600 W for minutes after a switch to acMode 1 while the
+    P1 showed the output had stopped, and 29 W for 30 s at outputLimit 0 in acMode 2
+    while all solar went into the battery (2026-12-21). So it is capped by the DC
+    balance: solar + battery discharge - battery charge (those reports do update).
+    In normal operation the cap changes nothing (3 of 780 acMode 2 samples, at switches)."""
+    dc = p["solarInputPower"] + p["packInputPower"] - p.get("outputPackPower", 0)
+    return min(p["outputHomePower"], max(0, dc))
 
 
 def read_solarflow():

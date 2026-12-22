@@ -1,5 +1,6 @@
-"""Logger: SIGTERM/kill -9 mid-interval must lose nothing; old CSVs gain columns."""
-import csv, glob, os, signal, subprocess, sys, tempfile, time
+"""Logger: SIGTERM/kill -9 mid-interval must lose nothing; old CSVs gain columns.
+Runs offline: no devices, no EV charger (it accepts only two Modbus connections)."""
+import csv, os, signal, subprocess, sys, tempfile, time
 HEMS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../hems")
 tmp = tempfile.mkdtemp()
 CODE = f'''
@@ -7,6 +8,11 @@ import sys, time; sys.path.insert(0, {HEMS!r})
 import logger as L
 L.DATA_DIR, L.RAM_DIR = {tmp!r}+"/d", {tmp!r}+"/r"
 L.RAM_STATE, L.DISK_STATE = L.RAM_DIR+"/s.json", L.DATA_DIR+"/s.json"
+L.CHARGER_FILE = L.RAM_DIR+"/charger.json"
+L.SESSION_STATE, L.SESSIONS_CSV = L.DATA_DIR+"/charge-session.json", L.DATA_DIR+"/charge-sessions.csv"
+class NoCharger:
+    def read(self): raise OSError("no charger in this test")
+L.Charger = NoCharger
 L.SAMPLE_S = 0.5
 L.slot_of = lambda t: t.replace(second=t.second - t.second % 20, microsecond=0)     # 20 s "intervals"
 L.sample = lambda: dict(ac_in=1000, ac_out=0, solar=0, dc=900.0, soc=50, rep_to_pack=0, rep_from_pack=0,

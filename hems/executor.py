@@ -27,10 +27,14 @@ DISCHARGE after that is a zero-export load follower on the P1 total:
   output = clamp(house - TARGET_GRID_W, 0, planned W)
 After each change the loop waits WRITE_MIN_INTERVAL_S (device ramp + P1
 delay) before correcting again; changes smaller than DEADBAND_W are skipped.
+A new plan mode applies its target at once, starting from the output that is
+commanded now (no dip to 0 W between two output modes).
 
 Safety:
   - plan missing/stale        -> BYPASS
-  - P1 data stale             -> no zero-export discharge (output 0)
+  - P1 data stale (no answer, or its messageId has not moved for P1_STALE_S:
+    a frozen meter keeps answering with its last reading)
+                              -> no zero-export discharge (output 0)
   - CHARGE is limited to the spare capacity on the battery's phase, and
     stops without P1 data (guard.py)
   - SIGTERM / exit            -> BYPASS
@@ -85,6 +89,8 @@ class Executor:
         self.out_cmd = 0          # our own running output setpoint
         self.solar_feed = False   # HOLD: solar high enough to feed the house (hysteresis)
         self.guard = ChargeGuard()
+        self.p1_msg = None        # last P1 messageId and when it last changed
+        self.p1_new = 0.0
 
     # -- device io ----------------------------------------------------------
     def send(self, props, why):
@@ -118,9 +124,9 @@ class Executor:
 
         try:
             p1 = devices.read_p1()
-            p1_ok = time.time() - p1["ts"] < C.P1_STALE_S
         except Exception:
-            p1, p1_ok = None, False
+            p1 = None
+        p1_ok = self.p1_fresh(time.time(), p1)
 
         self.guard.observe(time.time(), p1["phases_w"][C.BATTERY_PHASE] if p1 else None,
                            p1["msg"] if p1 else None, p["gridInputPower"], devices.ac_out(p))
@@ -130,7 +136,10 @@ class Executor:
             log(f"mode {self.mode} -> {mode} ({why}, planned {planned_w} W, SOC {p['electricLevel']}%"
                 + (f", export price {x:.3f}" if x is not None else "") + ")")
             self.mode = mode
-            self.out_cmd = 0
+            # the settle time is for load corrections: a new mode acts at once,
+            # from the output commanded now (no dip to 0 W between output modes)
+            self.out_cmd = int(self.sent.get("outputLimit", 0)) if self.sent.get("acMode") == 2 else 0
+            self.last_write = 0.0
 
         # planner v2: never export when the export price is not positive
         if x is not None and x <= 0:
@@ -177,37 +186,37 @@ class Executor:
             why = gwhy if gwhy != "plan" else why
             self.send({"acMode": 1, "outputLimit": 0, "inputLimit": int(limit)}, why)
 
-        elif mode == "DISCHARGE":
+        elif mode == "DISCHARGE":                         # planner v1
             cap = min(planned_w, C.DISCHARGE_MAX_W)
             if export:
                 self.out_cmd = int(cap)
                 self.send({"acMode": 2, "inputLimit": 0, "outputLimit": self.out_cmd},
                           f"export allowed (saldering), grid {p1['grid_w'] if p1 else '?'} W")
-            elif not p1_ok:
+            elif house is None:
                 self.out_cmd = 0
                 self.send({"acMode": 2, "inputLimit": 0, "outputLimit": 0}, "P1 stale -> no discharge")
             else:
-                actual_out = out_now
-                house = p1["grid_w"] + actual_out          # load estimate, lag-independent
-                target = int(max(0, min(cap, house - C.TARGET_GRID_W)))
-                # wait until the device has ramped and the (slower) P1 has caught
-                # up with the last change before correcting again; correcting
-                # sooner reacts to stale data and makes the output oscillate
-                settled = time.time() - self.last_write >= C.WRITE_MIN_INTERVAL_S
-                if settled and abs(target - self.out_cmd) >= C.DEADBAND_W:
-                    self.out_cmd = target
-                self.send({"acMode": 2, "inputLimit": 0, "outputLimit": self.out_cmd},
-                          f"grid {p1['grid_w']} W, out {actual_out} W")
+                self.follow(max(0, min(cap, house - C.TARGET_GRID_W)), f"grid {p1['grid_w']} W, out {out_now} W")
 
         else:  # BYPASS
             self.send({"acMode": 1, "inputLimit": 0, "outputLimit": 0}, why)
 
         self.publish(mode, planned_w, p, p1, export)
 
+    def p1_fresh(self, now, p1):
+        """True if the P1 meter answered and its messageId moved within P1_STALE_S.
+        A meter without messageId counts as fresh whenever it answers."""
+        if p1 is None:
+            return False
+        if p1.get("msg") is None or p1["msg"] != self.p1_msg:
+            self.p1_msg, self.p1_new = p1.get("msg"), now
+        return now - self.p1_new < C.P1_STALE_S
+
     def follow(self, target, why):
         """acMode 2 with outputLimit moving to target. After each change wait until
         the device has ramped and the (slower) P1 has caught up before correcting
-        again; changes smaller than DEADBAND_W are skipped."""
+        again (correcting sooner reacts to stale data and makes the output
+        oscillate); changes smaller than DEADBAND_W are skipped."""
         settled = time.time() - self.last_write >= C.WRITE_MIN_INTERVAL_S
         if settled and abs(int(target) - self.out_cmd) >= C.DEADBAND_W:
             self.out_cmd = int(target)

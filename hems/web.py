@@ -15,7 +15,6 @@ override and target files that ev.py reads, and need the header X-API-Key with
 HEMS_API_KEY from /etc/hems/secrets.env (none set = no writes at all).
 """
 import csv
-import glob
 import hmac
 import ipaddress
 import json
@@ -24,6 +23,8 @@ import socket
 import time
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import config as C
 
 PORT = int(os.environ.get("HEMS_WEB_PORT", "80"))
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -42,23 +43,7 @@ API_KEY = os.environ.get("HEMS_API_KEY", "")
 PRICES = "/var/lib/hems/prices.json"
 DATA_DIR = "/var/lib/hems"
 HISTORY_DAYS = 366
-try:
-    from config import WEAR_EUR_PER_KWH
-except Exception:
-    WEAR_EUR_PER_KWH = 0.0
-try:
-    from config import EXPORT_PRICE
-except Exception:
-    EXPORT_PRICE = "energy"
-try:
-    from config import SALDERING_UNTIL
-except Exception:
-    SALDERING_UNTIL = None
-try:
-    from config import EV_TARGET_MIN, EV_TARGET_MAX, EV_TARGET_STEP
-except Exception:
-    EV_TARGET_MIN, EV_TARGET_MAX, EV_TARGET_STEP = 20, 60, 5
-SALDERING_END = datetime.fromisoformat(SALDERING_UNTIL).date() if SALDERING_UNTIL else None
+SALDERING_END = datetime.fromisoformat(C.SALDERING_UNTIL).date() if C.SALDERING_UNTIL else None
 
 
 def _load(path):
@@ -119,10 +104,10 @@ def _parse_prices(path):
             t, p = datetime.fromisoformat(r["start"]), float(r["total"])
             if SALDERING_END and t.date() < SALDERING_END:
                 e = p                               # netted at the all-in price
-            elif EXPORT_PRICE == "energy":
+            elif C.EXPORT_PRICE == "energy":
                 e = float(r["energy"]) if r.get("energy") else p
             else:
-                e = float(EXPORT_PRICE)
+                e = float(C.EXPORT_PRICE)
             slots[int(t.timestamp())] = (p, e)
             d = days.setdefault(t.date().isoformat(), [0.0, 0])
             d[0] += p
@@ -179,9 +164,9 @@ def api_history():
         row = {"date": d, "avg": round(s[0] / s[1], 4) if s else None, "live": bool(a)}
         row.update({k: round(a[k] if a else 0.0, 4) for k in keys})
         days.append(row)
-    return {"days": days, "wear": WEAR_EUR_PER_KWH,
-            "export_price": (f"the all-in price until {SALDERING_UNTIL} (saldering), then " if SALDERING_END else "")
-                            + ("Tibber energy part" if EXPORT_PRICE == "energy" else f"{EXPORT_PRICE} EUR/kWh")}
+    return {"days": days, "wear": C.WEAR_EUR_PER_KWH,
+            "export_price": (f"the all-in price until {C.SALDERING_UNTIL} (saldering), then " if SALDERING_END else "")
+                            + ("Tibber energy part" if C.EXPORT_PRICE == "energy" else f"{C.EXPORT_PRICE} EUR/kWh")}
 
 
 def ev_override(action):
@@ -204,9 +189,9 @@ def _write_json(path, obj):
 
 def ev_target(kwh):
     """Store the per-session target (ev.py reads it every loop). ValueError if not allowed."""
-    if (not isinstance(kwh, int) or isinstance(kwh, bool) or not EV_TARGET_MIN <= kwh <= EV_TARGET_MAX
-            or (kwh - EV_TARGET_MIN) % EV_TARGET_STEP):
-        raise ValueError(f"kwh must be {EV_TARGET_MIN}..{EV_TARGET_MAX} in steps of {EV_TARGET_STEP}")
+    if (not isinstance(kwh, int) or isinstance(kwh, bool) or not C.EV_TARGET_MIN <= kwh <= C.EV_TARGET_MAX
+            or (kwh - C.EV_TARGET_MIN) % C.EV_TARGET_STEP):
+        raise ValueError(f"kwh must be {C.EV_TARGET_MIN}..{C.EV_TARGET_MAX} in steps of {C.EV_TARGET_STEP}")
     _write_json(EV_TARGET, {"kwh": kwh, "ts": time.time()})
     ev = _load(FILES["ev"])
     if ev:

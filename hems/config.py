@@ -72,8 +72,8 @@ END_VALUE_QUANTILE = 0.25    # value of energy left at horizon end: this price
                              # quantile x ETA_DISCHARGE - wear
 
 # --- executor ----------------------------------------------------------------
-# DRY_RUN = compute and log commands, never send them. Keep True while the
-# Zendure app's own mode (Zenki) is still in control.
+# DRY_RUN = compute and log commands, never send them. Live since 2026-11-24
+# (the Zendure app is in custom mode with all schedules deleted).
 EXECUTOR_DRY_RUN = False
 EXEC_INTERVAL_S = 2          # control loop period
 WRITE_MIN_INTERVAL_S = 6     # settle time after a power change (device ramp + P1 delay)
@@ -103,9 +103,9 @@ PLAN_STALE_S = 20 * 60       # older plan -> BYPASS
 # 15-min slots before plug-in + EV_WINDOW_H. Outside those slots the charger
 # gets 0 A. The kiosk can switch a session to normal charging (skip).
 # Fail-open: if ev.py stops writing, the charger returns to its safe current
-# (16 A) after its ValidityTime (60 s) and charges normally.
+# (12 A) after its ValidityTime (60 s) and charges normally.
 EV_ENABLED = True
-EV_DRY_RUN = False           # True = log decisions only; live needs 2530_02 = 1 on the charger
+EV_DRY_RUN = False           # True = log decisions only, write nothing to the charger
 EV_TARGET_KWH = 40           # default; the kiosk can set 20..60 in steps of 5 (/var/lib/hems/ev-target.json)
 EV_TARGET_MIN, EV_TARGET_MAX, EV_TARGET_STEP = 20, 60, 5
 EV_WINDOW_H = 24

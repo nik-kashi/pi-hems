@@ -1,5 +1,5 @@
 [Unit]
-Description=Turn off HDMI output (headless; status display is the SPI TFT)
+Description=Turn off HDMI output (headless Pi)
 After=multi-user.target
 
 [Service]

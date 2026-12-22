@@ -56,7 +56,6 @@ SHADOW_FILE = "/run/hems/plan-shadow.json"
 DECISION_DIR = "/var/lib/hems"
 H = C.SLOT_MIN / 60  # hours per slot
 V2_FROM = datetime.fromisoformat(C.PLANNER_V2_FROM).date() if getattr(C, "PLANNER_V2_FROM", None) else None
-V2_MODES = ("CHARGE", "HOLD", "SELF", "SELL_SOLAR", "EXPORT")
 TIE_EUR = 0.001      # EUR/kWh: with saldering, house use and export are worth the same
 
 
@@ -289,15 +288,6 @@ def make_plan_v2(now, soc_pct, slots, spot, fc, min_soc=C.MIN_SOC, max_soc=C.MAX
     }
 
 
-def next_change(plan):
-    """(mode, start) of the first slot whose mode differs from the current one."""
-    s = plan["slots"]
-    for x in s[1:]:
-        if x["mode"] != s[0]["mode"]:
-            return x["mode"], x["start"]
-    return None
-
-
 def write_plan(plan, path=PLAN_FILE):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
@@ -386,7 +376,7 @@ def run_once():
 
 
 def main():
-    tibber.start(archive=True)        # the planner keeps the price history
+    tibber.start()                    # the only process that fetches prices and keeps the history
     time.sleep(5)                     # let the price cache load
     last_slot, last_nslots, last_limits = None, 0, None
     while True:
@@ -422,7 +412,10 @@ def main():
                     last_slot, last_nslots, last_limits = cur, nslots, limits
             except Exception as e:
                 print(f"plan failed: {e}", flush=True)
-        time.sleep(30)
+        # every 30 s, and just after the next slot starts, so that the executor
+        # gets the new slot's plan within seconds (not up to 30 s late)
+        to_next = (cur + timedelta(minutes=C.SLOT_MIN) - datetime.now().astimezone()).total_seconds()
+        time.sleep(max(1.0, min(30.0, to_next + 1)))
 
 
 if __name__ == "__main__":

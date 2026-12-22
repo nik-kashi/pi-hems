@@ -428,7 +428,7 @@ function renderSys(r) {
   document.getElementById('sys').innerHTML =
     item('CPU', r.cpu, '#78b4ff', `${r.cores} cores · ${r.temp.toFixed(0)}°C`) +
     item('RAM', r.ram, '#96dca0', 'of ' + gb(r.ram_gb)) +
-    item('Disk', r.disk, '#e6be78', 'of ' + gb(r.disk_gb));
+    item('Disk', r.disk, '#e6be78', 'of ' + gb(r.disk_gb) + (r.ram_layer != null ? ` · RAM layer ${r.ram_layer.toFixed(0)}%` : ''));
 }
 
 // ---------- loop ----------

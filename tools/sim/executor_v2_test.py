@@ -1,10 +1,10 @@
 """Executor v2 modes against a simple SolarFlow + P1 model (no hardware).
 
-Device model (the behaviour HOLD and SELL_SOLAR rely on; still to be
-confirmed on the real device): acMode 2 outputs outputLimit from solar first,
-then the battery; solar above the output charges the battery, and is curtailed
-when it is full. acMode 1 charges inputLimit from the grid, plus all solar.
-The output ramps 200 W/s and the P1 meter lags 2 s.
+Device model (the behaviour HOLD and SELL_SOLAR rely on; confirmed on the
+real device on 2026-12-22, tools/solartest.py): acMode 2 outputs outputLimit
+from solar first, then the battery; solar above the output charges the
+battery, and is curtailed when it is full. acMode 1 charges inputLimit from
+the grid, plus all solar. The output ramps 200 W/s and the P1 meter lags 2 s.
 """
 import os
 import sys
@@ -60,7 +60,10 @@ class Device:
         return old[-1] if old else (self.p1[-1][1] if self.p1 else self.load)
 
 
-def run(mode, planned_w=0, x=0.25, secs=120, p1_stale=False, planner="v2", export=False, **dev):
+def run(mode, planned_w=0, x=0.25, secs=120, p1_stale=False, planner="v2", export=False, switch=None, **dev):
+    """switch = (seconds, mode, planned_w, load_step_s, load): the plan changes mode
+    after `seconds`, and the house load changes to `load` at `load_step_s`.
+    p1_stale = a frozen meter: it answers, but its messageId never moves."""
     d = Device(**dev)
     devices.solarflow_report = lambda: {"sn": "TEST", "properties": {
         **d.props, "gridInputPower": round(d.ac_in), "outputHomePower": round(d.out),
@@ -68,18 +71,26 @@ def run(mode, planned_w=0, x=0.25, secs=120, p1_stale=False, planner="v2", expor
         "packInputPower": round(getattr(d, "from_bat", 0) / 0.93),
         "outputPackPower": round(getattr(d, "to_bat", 0))}, "packData": []}
     devices.read_p1 = lambda: {"grid_w": round(d.grid_lagged()), "phases_w": [0, 0, round(d.grid_lagged())],
-                               "msg": clock.t, "ts": clock.t - (60 if p1_stale else 0)}
+                               "msg": 0 if p1_stale else clock.t, "ts": clock.t}
     devices.write_solarflow = lambda sn, props: d.props.update(props) or {"success": True}
-    executor.current_slot = lambda: (mode, planned_w, planner, export, x if planner == "v2" else None)
+    slot = [mode, planned_w]
+    executor.current_slot = lambda: (slot[0], slot[1], planner, export, x if planner == "v2" else None)
     executor.log = lambda msg: None
     ex = executor.Executor()
     ex.dry = False
-    for _ in range(secs // 2):
+    after = []                                      # outputLimit after the switch
+    for i in range(secs // 2):
+        if switch and i * 2 == switch[3]:
+            d.load = switch[4]
+        if switch and i * 2 >= switch[0]:
+            slot[:] = switch[1:3]
+            after.append(d.props["outputLimit"])
         ex.step()
         d.step()
     grid = d.p1[-1][1]
     return {"acMode": d.props["acMode"], "outLimit": d.props["outputLimit"], "out_w": round(d.out),
-            "grid_w": round(grid), "bat_out_w": round(d.from_bat), "export_w": round(max(0, -grid))}
+            "grid_w": round(grid), "bat_out_w": round(d.from_bat), "export_w": round(max(0, -grid)),
+            "min_after_switch": min(after) if after else None}
 
 
 checks = []
@@ -98,7 +109,11 @@ check("SELF: battery covers the load, ~10 W import", 0 <= r["grid_w"] <= 30 and 
 r = run("SELF", solar=0, load=2500)
 check("SELF: capped at 1.6 kW", r["out_w"] == C.DISCHARGE_MAX_W, r)
 r = run("SELF", solar=0, load=1200, p1_stale=True)
-check("SELF with stale P1: no discharge", r["out_w"] == 0, r)
+check("SELF with a frozen P1 meter: no discharge", r["out_w"] == 0, r)
+r = run("SELF", solar=0, load=900, secs=90, switch=(60, "EXPORT", 400, 56, 1300))
+check("SELF -> EXPORT right after a write: no dip to 0 W", r["min_after_switch"] >= 1200 and r["out_w"] == 1600, r)
+r = run("HOLD", solar=1500, load=400, secs=90, switch=(60, "SELF", 300, 56, 700))
+check("HOLD (sun) -> SELF right after a write: no dip to 0 W", r["min_after_switch"] >= 600 and 660 <= r["out_w"] <= 700, r)
 r = run("SELL_SOLAR", planned_w=500, solar=1500, load=400)
 check("SELL_SOLAR: ~500 W export, battery not used", 450 <= r["export_w"] <= 520 and r["bat_out_w"] <= 5, r)
 r = run("SELL_SOLAR", planned_w=500, solar=300, load=400)

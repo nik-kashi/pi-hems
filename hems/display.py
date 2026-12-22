@@ -5,6 +5,8 @@ Polls the P1 meter and SolarFlow every 2 s and publishes /run/hems/state.json
 (energy flow, weather, CPU/RAM/disk) for the web page. Without a TFT
 (/dev/fb1 missing, e.g. the HEMS Pi since 2026-12-12) it runs headless and
 only publishes the state; the screen is drawn again as soon as /dev/fb1 exists.
+Prices for the screen come from the planner's cache file (this process never
+queries Tibber, so there is one writer of /var/lib/hems/prices.json).
 
 Drawn on a 320x480 portrait canvas, rotated 90 deg clockwise onto the panel.
 Dims automatically between sunset and sunrise.
@@ -28,7 +30,7 @@ from PIL import Image, ImageDraw, ImageFont
 import devices
 import tibber
 import weather
-from config import LAT, LON
+from config import LAT, LON, PLAN_STALE_S
 
 # ---- settings -------------------------------------------------------------
 FBDEV = "/dev/fb1"
@@ -90,6 +92,9 @@ def is_night(now_utc: datetime) -> bool:
 
 
 # ---- resources --------------------------------------------------------------
+RO_ROOT = "/media/root-ro"
+
+
 class Res:
     """Tiny CPU / RAM / disk / temperature sampler."""
     def __init__(self):
@@ -107,11 +112,17 @@ class Res:
         cpu = 100 * (1 - (idle - pi) / max(1, total - pt))
         mem = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo")}
         ram = 100 * (mem["MemTotal"] - mem["MemAvailable"]) / mem["MemTotal"]
-        st = os.statvfs("/")
+        # read-only SD card (hems-overlay-init): "/" is the RAM layer, the card is at RO_ROOT
+        ro = os.path.ismount(RO_ROOT)
+        st = os.statvfs(RO_ROOT if ro else "/")
         disk = 100 * (1 - st.f_bavail / st.f_blocks)
         temp = int(open("/sys/class/thermal/thermal_zone0/temp").read()) / 1000
-        return {"cpu": cpu, "ram": ram, "disk": disk, "temp": temp, "cores": os.cpu_count(),
-                "ram_gb": mem["MemTotal"] * 1024 / 1e9, "disk_gb": st.f_blocks * st.f_frsize / 1e9}
+        out = {"cpu": cpu, "ram": ram, "disk": disk, "temp": temp, "cores": os.cpu_count(),
+               "ram_gb": mem["MemTotal"] * 1024 / 1e9, "disk_gb": st.f_blocks * st.f_frsize / 1e9}
+        if ro:
+            ov = os.statvfs("/")
+            out["ram_layer"] = 100 * (1 - ov.f_bavail / ov.f_blocks)
+        return out
 
 
 # ---- data -------------------------------------------------------------------
@@ -162,7 +173,7 @@ def load_plan():
     try:
         with open(PLAN_FILE) as fh:
             p = json.load(fh)
-        if time.time() - datetime.fromisoformat(p["created"]).timestamp() > 20 * 60:
+        if time.time() - datetime.fromisoformat(p["created"]).timestamp() > PLAN_STALE_S:
             return None
         return p
     except Exception:
@@ -557,7 +568,6 @@ def publish_state(values, res):
 
 
 def main():
-    tibber.start()
     weather.start()
     r = Res()
     time.sleep(0.5)
@@ -570,6 +580,7 @@ def main():
         publish_state(values, res)
         if os.path.exists(FBDEV):
             try:
+                tibber.follow_cache()
                 to_fb(render(values, res, now), level)
             except OSError:
                 pass

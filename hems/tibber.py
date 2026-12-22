@@ -3,8 +3,9 @@
 Token comes from the environment (TIBBER_TOKEN), loaded by systemd from
 /etc/hems/secrets.env. Prices are 15-minute slots (total incl. tax, EUR/kWh).
 
-With start(archive=True) (the planner only, so one process writes) every price
-is also kept in /var/lib/hems/prices-YYYY-MM.csv for the web page's history.
+Only the planner fetches (start()): it writes the cache, and keeps
+every price in /var/lib/hems/prices-YYYY-MM.csv for the web page's history.
+Other processes read the cache file (follow_cache(), or prices.json directly).
 Missing history (first run, or after the Pi was off) is fetched from Tibber's
 priceInfoRange, up to ARCHIVE_DAYS back.
 """
@@ -131,19 +132,6 @@ def archive(raw):
         os.replace(tmp, _archive_path(month))
 
 
-def _archive_upgrade():
-    """Archives written before the energy column existed are fetched again."""
-    old = []
-    for path in glob.glob(f"{ARCHIVE_DIR}/prices-????-??.csv"):
-        with open(path) as f:
-            if "energy" not in f.readline():
-                old.append(path)
-    for path in old:
-        os.remove(path)
-    if old:
-        print(f"tibber: refetching {len(old)} archive months (adding the energy price)", flush=True)
-
-
 def _archive_latest():
     files = sorted(glob.glob(f"{ARCHIVE_DIR}/prices-????-??.csv"))
     for path in reversed(files):
@@ -175,16 +163,14 @@ def backfill(now=None):
         print(f"tibber: archived {n} historic prices", flush=True)
 
 
-def _worker(keep_archive):
+def _worker():
     _load_cache()
-    if keep_archive:
-        try:
-            _archive_upgrade()
-            backfill()
-            with open(CACHE) as f:
-                archive(json.load(f))                 # today + tomorrow from the cache
-        except Exception as e:
-            print(f"tibber: backfill failed: {e}", flush=True)
+    try:
+        backfill()
+        with open(CACHE) as f:
+            archive(json.load(f))                     # today + tomorrow from the cache
+    except Exception as e:
+        print(f"tibber: backfill failed: {e}", flush=True)
     while True:
         now = datetime.now().astimezone()
         if _needs_refresh(now):
@@ -192,8 +178,7 @@ def _worker(keep_archive):
                 raw = _fetch()
                 _store(raw)
                 _save_cache(raw)
-                if keep_archive:
-                    archive(raw)
+                archive(raw)
             except Exception as e:
                 print(f"tibber: fetch failed: {e}", flush=True)
                 time.sleep(300)
@@ -201,8 +186,20 @@ def _worker(keep_archive):
         time.sleep(60)
 
 
-def start(archive=False):
-    threading.Thread(target=_worker, args=(archive,), daemon=True, name="tibber").start()
+def start():
+    """Fetch prices and keep the archive, in a background thread. Only the
+    planner does this (one process writes); others use follow_cache()."""
+    threading.Thread(target=_worker, daemon=True, name="tibber").start()
+
+
+def follow_cache():
+    """For processes that only show prices: reload the planner's cache file
+    when it has changed. Never queries Tibber."""
+    try:
+        if os.path.getmtime(CACHE) != _fetched_at:
+            _load_cache()
+    except OSError:
+        pass
 
 
 def slots():
@@ -223,12 +220,3 @@ def current(now=None):
         if start <= now < start + timedelta(minutes=15):
             return total, level
     return None
-
-
-def hourly(day):
-    """Average price per hour for the given date -> list of (hour, price)."""
-    acc = {}
-    for start, total, _ in slots():
-        if start.date() == day:
-            acc.setdefault(start.hour, []).append(total)
-    return [(h, sum(v) / len(v)) for h, v in sorted(acc.items())]

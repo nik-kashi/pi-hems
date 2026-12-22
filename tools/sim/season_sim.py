@@ -22,7 +22,6 @@ import json
 import os
 import sys
 import urllib.request
-from datetime import date
 
 import numpy as np
 import pandas as pd
@@ -161,7 +160,6 @@ def plan(p, x, L, S, U, e0, allow_export=True, use_solar=True, load_aware=True, 
     n = len(p)
     nv = 7
     N = nv * n + n
-    ix = lambda k, t: k * n + t
     soc = lambda t: nv * n + t
     c = np.zeros(N)
     c[0 * n:1 * n] = p                       # import for charging

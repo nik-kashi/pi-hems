@@ -16,18 +16,18 @@ First goal: optimise charging and discharging of a **Zendure SolarFlow 2400 Pro*
 | Raspberry Pi 3 Model B+ | DietPi 64-bit (Debian 13 Trixie), Ethernet only, 32 GB microSD (since 2026-12-12; the first card died) |
 | 3.5" SPI TFT (ILI9486) | removed 2026-12-12; was a 480x320 portrait status display (`piscreen` overlay). `display.py` still runs headless for the web page's live state |
 | Zendure SolarFlow 2400 Pro | + 2 extra battery packs, local zenSDK HTTP API |
-| Alfen Eve (NG910, 3-phase, 16 A) | EV charger; OCPP stays with Joulo, Modbus TCP read by the Pi (EMS data source 1 = meter + EMS, socket balancing 0 = read only) |
+| Alfen Eve (NG910, 3-phase, 16 A) | EV charger; OCPP stays with Joulo. The Pi sets its max current over Modbus TCP and is its load balancer (ALB protocol "Energy Management System"; safe current 12 A when the Pi stops writing) |
 | Zendure Smart Meter P1 | reads the DSMR P1 port, local HTTP API, 3-phase |
 | Tibber | dynamic price contract, 15-minute prices via GraphQL API |
 
 ## Architecture
 
 ```
-Zendure P1 meter ──(LAN)──┐
-                          ├──► Pi ──► 3.5" TFT status screen
-SolarFlow 2400 Pro ─(LAN)─┘    │
-                               ├──► energy log (15-min CSV)
-Tibber API (prices) ──────────►┘
+Zendure P1 meter ───(LAN, read)───────┐
+SolarFlow 2400 Pro ─(LAN, control)────┼──► Pi ──► web page + JSON API (port 80)
+Alfen Eve ─────────(Modbus, control)──┘    │
+                                           ├──► energy log, price archive (15-min CSV)
+Tibber API (prices) ──────────────────────►┘
 ```
 
 All device communication is local (`GET /properties/report`,
@@ -43,7 +43,7 @@ plan goes to `/run/hems/plan.json` (the executor follows it), the other to
 `/run/hems/plan-shadow.json`; the web page shows both, and
 `/var/lib/hems/plan-compare-YYYY-MM.csv` logs both side by side.
 
-### v2: self-consumption (from 2026-12-25)
+### v2: self-consumption (live since 2026-12-22)
 
 Built for the end of saldering (2027-01-01): Tibber then pays only the spot
 price (the `energy` part of the price) for exports, while an imported kWh costs
@@ -97,17 +97,17 @@ The planner solves this over the whole known price horizon (up to ~44 h after
 | File | Purpose |
 |---|---|
 | `devices.py` | Read P1 meter and SolarFlow over the local API |
-| `tibber.py` | Fetch Tibber 15-min prices, cache in `/var/lib/hems/prices.json`, background refresh; price archive `prices-YYYY-MM.csv` with backfill |
+| `tibber.py` | Fetch Tibber 15-min prices, cache in `/var/lib/hems/prices.json`, background refresh; price archive `prices-YYYY-MM.csv` with backfill. Only the planner fetches; the other services read the cache file |
 | `display.py` | Live state for the web page (`/run/hems/state.json`: P1 + SolarFlow every 2 s, energy flow, weather, CPU/RAM/disk); runs headless without the TFT. Status screen when `/dev/fb1` exists: 2x2 Solar/Grid/Battery/Home tiles with energy-flow arrows, weather, price chart (today + tomorrow, coloured by plan), plan, CPU/RAM/disk; dims between sunset and sunrise |
 | `weather.py` | Current temperature + weather code from Open-Meteo (no key), every 15 min |
-| `alfen.py` | Read-only Modbus TCP client for the Alfen Eve charger (power, phase currents, Mode 3 state, current limits, lifetime kWh); one persistent connection, rediscovers the charger on the /24 |
+| `alfen.py` | Modbus TCP client for the Alfen Eve charger: reads power, phase currents, Mode 3 state, current limits, lifetime kWh; writes the EMS max current (register 1210). One persistent connection (the charger allows two), rediscovers the charger on the /24 |
 | `logger.py` | Samples every 5 s; 15-min energy totals by operating mode plus energy, peak and time above 25 A per phase in `/var/lib/hems/energy-YYYY-MM.csv`. A restart continues the running interval. Also samples the EV charger: `car_wh`/`car_max_w` per 15 min, live values in `/run/hems/charger.json`, finished sessions in `/var/lib/hems/charge-sessions.csv` |
 | `config.py` | All tunables: device IPs, battery capacity/limits, efficiencies, wear cost, shadow mode |
 | `planner.py` | Linear-program battery plans over all known 15-min prices: v1 (CHARGE / BYPASS / DISCHARGE) and v2 (CHARGE / HOLD / SELF / SELL_SOLAR / EXPORT); live + shadow plan; `hems-plan [--v1\|--v2]` prints them |
 | `forecast.py` | House load forecast (mean of the same slot over the last 7 days at home; holiday days are detected and left out) and solar forecast (last 3 days) from the energy log; `python3 forecast.py` prints them |
 | `guard.py` | Fuse guard: limits grid charging to the spare capacity on the battery's phase (L3, 24 A of 25 A); no P1 data = no grid charging |
-| `executor.py` | Turns the current plan slot into SolarFlow commands (`acMode`, `inputLimit`, `outputLimit`, always `smartMode=1`); v1: fixed planned output during saldering, zero-export load follower after it; v2 modes follow the house load from the P1 meter (see Planner) |
-| `ev.py` | EV smart charging: each session gets `EV_TARGET_KWH` (40) in the cheapest 15-min slots before plug-in + `EV_WINDOW_H` (24 h); sets the Alfen max current (16 A / 0 A) over Modbus every 10 s; skip from the kiosk = normal charging for that session; fail-open (stops writing -> the charger's 16 A safe current); `EV_DRY_RUN` until socket balancing (2530_02) is on |
+| `executor.py` | Turns the current plan slot into SolarFlow commands (`acMode`, `inputLimit`, `outputLimit`, always `smartMode=1`); v1: fixed planned output during saldering, zero-export load follower after it; v2 modes follow the house load from the P1 meter (see Planner). P1 data counts as stale when the meter does not answer or its `messageId` stops moving |
+| `ev.py` | EV smart charging: each session gets `EV_TARGET_KWH` (40) in the cheapest 15-min slots before plug-in + `EV_WINDOW_H` (24 h); sets the Alfen max current (16 A / 0 A) over Modbus every 10 s; skip from the kiosk = normal charging for that session; fail-open (stops writing -> the charger's 12 A safe current after 60 s) |
 | `ev_guard.py` | Fuse guard for the car: with the Alfen data source on "Energy Management System" the HEMS is the charger's load balancer. Car current = 24 A − highest other load on any phase (P1, car and battery grid charging left out), cuts at once, raises every 20 s, pause below 6 A, 6 A without P1 data; charger safe current 12 A if the HEMS stops |
 | `web.py` + `web/index.html` | Read-only web page on port 80 (`http://hems.home/` via the router DNS, or `http://hems.local/`): energy flow, prices + plan, executor, system; JSON at `/api/state`. Clicking the price chart opens the price history (14 d / 30 d / 90 d / 1 year by month): kWh in (grid charging, solar) and out (used in house, exported), average prices, and profit = saved (battery/solar used in the house × full price) + earned (export × all-in price during saldering, then × `EXPORT_PRICE` from config) − grid charging − battery wear; JSON at `/api/history`. EV API: `GET /api/ev`, `POST /api/ev/skip` and `/api/ev/resume` with header `X-API-Key` (`HEMS_API_KEY` in `/etc/hems/secrets.env`) |
 | `report.py` | `hems-report [YYYY-MM-DD]`: measured charge/discharge efficiency, round trip, standby drain |
@@ -116,7 +116,7 @@ The planner solves this over the whole known price horizon (up to ~44 h after
 
 1. Flash DietPi (RPi 2/3/4 ARMv8 image), headless, Ethernet, SSH key.
 2. Append `boot/config.txt.snippet` to `/boot/firmware/config.txt`, reboot.
-3. `apt install python3 python3-pil python3-numpy python3-scipy fonts-dejavu-core avahi-daemon`
+3. `apt install python3 python3-pil python3-numpy python3-scipy fonts-dejavu-core avahi-daemon rsync`
    (avahi makes the Pi reachable as `hems.local`)
 4. Enable the Zendure local API in the Zendure app (add HEMS).
 5. Store the Tibber token on the Pi (root-only, never in git):
@@ -138,10 +138,10 @@ The planner solves this over the whole known price horizon (up to ~44 h after
 - [x] Executor (dry-run): commands logged, not sent
 - [x] P1 export sign verified (export = negative `total_power`)
 - [x] Live since 2026-11-24 13:34 (Zendure app: custom mode, all schedules deleted)
-- [x] Load forecast instead of fixed house load (planner v2, shadow from 2026-12-21, live 2026-12-25)
+- [x] Load forecast instead of fixed house load (planner v2, shadow from 2026-12-21, live since 2026-12-22)
 - [ ] Solar forecast from the weather (Open-Meteo tilted irradiance x a factor learned from the log)
 - [ ] Daily regime label (DARK / SHOULDER / SUNNY) with guard rails
-- [ ] Confirm on the device: in acMode 2, solar above outputLimit charges the battery (HOLD, SELL_SOLAR)
+- [x] Confirmed on the device (2026-12-22, `tools/solartest.py`): in acMode 2, solar above outputLimit charges the battery and the battery does not discharge (HOLD, SELL_SOLAR)
 
 ## Read-only SD card
 
@@ -198,10 +198,15 @@ cp -a etc/hems /etc/; cp -a var/lib/hems /var/lib/; cp -a opt/hems /opt/
 cp -a usr/local/bin/hems-* /usr/local/bin/
 cp -a etc/systemd/system/hems-* /etc/systemd/system/
 cp -a etc/ssh/sshd_config.d/00-hems-keyonly.conf /etc/ssh/sshd_config.d/
-apt install python3 python3-pil python3-numpy python3-scipy fonts-dejavu-core avahi-daemon
+apt install python3 python3-pil python3-numpy python3-scipy fonts-dejavu-core avahi-daemon rsync
 systemctl daemon-reload; systemctl restart ssh
-systemctl enable --now hems-hdmi-off hems-backup.timer hems-display hems-logger hems-planner hems-executor hems-ev hems-web
+systemctl enable hems-data          # enable only: starting it restores the stick copy over /var/lib/hems
+systemctl enable --now hems-hdmi-off hems-backup.timer hems-sync.timer hems-display hems-logger hems-planner hems-executor hems-ev hems-web
 ```
+
+4. Make the SD card read-only again: `hems-ro on && reboot`. At boot,
+   `hems-data` restores `/var/lib/hems` from the stick's hourly copy
+   (`live/var/lib/hems`), which is newer than the nightly archive.
 
 ## Findings
 
@@ -215,8 +220,9 @@ systemctl enable --now hems-hdmi-off hems-backup.timer hems-display hems-logger 
   (as set in the Zendure app) every 30 s and re-plans when they change, so
   e.g. a 60 % charge limit while away is respected; `config.py` values are
   the fallback. HEMS never writes these limits. The wear cost is a fixed
-  config value (`WEAR_EUR_PER_KWH`, €0.04/kWh: below the cycle-limited
-  €0.059 because calendar aging will likely end the battery first).
+  config value (`WEAR_EUR_PER_KWH`, €0.02/kWh since 2026-12-21, was €0.04:
+  below the cycle-limited €0.059, because calendar aging, not cycling, will
+  likely end the battery's life).
 - **Price history** is kept in `/var/lib/hems/prices-YYYY-MM.csv` by the
   planner. Tibber's `priceInfoRange(resolution: QUARTER_HOURLY, first, after)`
   returns quarter-hour prices at least a year back (max 672 per request, cursor

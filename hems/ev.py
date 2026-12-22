@@ -112,13 +112,13 @@ def plan(now, deadline, need_kwh, power_kw, price):
         slots.append(t)
         t += SLOT
     if not slots or need_kwh <= 0:
-        return [], slots
+        return []
     known = [price[s] for s in slots if s in price]
     fill = statistics.quantiles(known, n=4)[0] if len(known) > 1 else (known[0] if known else 0.0)
     est = {s: price.get(s, price.get(s - timedelta(days=1), fill)) for s in slots}
     n = math.ceil(need_kwh / (power_kw * H))
     ranked = sorted(slots, key=lambda s: (est[s], s))
-    return sorted(ranked[:n]), slots
+    return sorted(ranked[:n])
 
 
 def target_kwh():
@@ -155,7 +155,7 @@ def decide(now, live, session, override, price, max_w=0, target=None):
     if now >= deadline:
         st.update(mode="late", why="deadline passed: charging until the target")
         return C.EV_MAX_A, st
-    chosen, _ = plan(now, deadline, need, power, price)
+    chosen = plan(now, deadline, need, power, price)
     st["slots"] = [{"start": s.isoformat(), "price": price.get(s)} for s in chosen]
     on = slot_of(now) in chosen
     st.update(mode="smart", why="cheap slot" if on else "waiting for a cheap slot")

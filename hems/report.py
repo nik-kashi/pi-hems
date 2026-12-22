@@ -11,15 +11,16 @@ days = set(sys.argv[1:])
 tot = {}
 rows = 0
 for path in sorted(glob.glob("/var/lib/hems/energy-*.csv")):
-    for r in csv.DictReader(open(path)):
-        if days and r["start"][:10] not in days:
-            continue
-        rows += 1
-        for k, v in r.items():
-            if k.endswith("_wh") or k.endswith("_s"):
-                tot[k] = tot.get(k, 0) + float(v or 0)
-            elif k.endswith("_max_w"):
-                tot[k] = max(tot.get(k, 0), float(v or 0))
+    with open(path, newline="") as f:
+        for r in csv.DictReader(f):
+            if days and r["start"][:10] not in days:
+                continue
+            rows += 1
+            for k, v in r.items():
+                if k.endswith("_wh") or k.endswith("_s"):
+                    tot[k] = tot.get(k, 0) + float(v or 0)
+                elif k.endswith("_max_w"):
+                    tot[k] = max(tot.get(k, 0), float(v or 0))
 
 if not rows:
     sys.exit("no data yet")
@@ -33,7 +34,7 @@ print(f"AC in       {g('ac_in_wh')/1000:7.2f} kWh   AC out      {g('ac_out_wh')/
 print(f"cells in    {g('dc_in_wh')/1000:7.2f} kWh   cells out   {g('dc_out_wh')/1000:6.2f} kWh\n")
 
 
-def eff(name, num, den, unit=""):
+def eff(name, num, den):
     if den < 50:
         print(f"{name:<30} not enough data ({den:.0f} Wh)")
     else:

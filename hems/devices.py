@@ -113,14 +113,6 @@ def _get(kind):
         raise
 
 
-def address(kind):
-    return _addr[kind]
-
-
-def p1_report():
-    return _get("p1")
-
-
 def read_p1():
     """Grid power in W (positive = import). Per-phase values in a list."""
     d = _get("p1")

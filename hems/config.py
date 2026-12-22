@@ -62,7 +62,7 @@ HOUSE_LOAD_W = 900
 # lasts, then Tibber's spot price = the 'energy' part). Before this date v1 is
 # live and v2 runs in shadow (/run/hems/plan-shadow.json); from it, v2 is live
 # and v1 is the shadow. None = v1 stays live.
-PLANNER_V2_FROM = "2026-12-25"
+PLANNER_V2_FROM = "2026-12-22"   # brought forward from 2026-12-25 after the acMode 2 test passed
 LOAD_FC_DAYS = 7             # house load forecast: mean of the same slot over this many days
 SOLAR_FC_DAYS = 3            # solar forecast (until the weather-based one): mean of the last days
 AWAY_DAY_FRACTION = 0.4      # days below this share of a typical day (75th percentile) count as away

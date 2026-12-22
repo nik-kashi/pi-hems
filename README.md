@@ -37,7 +37,7 @@ whether commands are actually sent.
 
 ## Planner
 
-Two planners run every slot. Until `PLANNER_V2_FROM` (2026-12-25) v1 is live
+Two planners run every slot. Until `PLANNER_V2_FROM` (2026-12-22; was 2026-12-25) v1 was live
 and v2 runs in shadow; from that date v2 is live and v1 is the shadow. The live
 plan goes to `/run/hems/plan.json` (the executor follows it), the other to
 `/run/hems/plan-shadow.json`; the web page shows both, and

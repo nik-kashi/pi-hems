@@ -183,6 +183,10 @@ const MODE = { CHARGE: '#50d278', DISCHARGE: '#ff963c', BYPASS: '#96a0b4',
                HOLD: '#96a0b4', SELF: '#ff963c', SELL_SOLAR: '#ffc83c', EXPORT: '#5aa0ff' };
 const MODE_NAME = { CHARGE: 'charge', DISCHARGE: 'discharge', BYPASS: 'bypass', HOLD: 'hold',
                     SELF: 'self-use', SELL_SOLAR: 'sell solar', EXPORT: 'export' };
+// hold/bypass with the battery at its minimum SOC: nothing is held, the battery is just idle
+const isEmptyIdle = (s, plan) => (s.mode === 'HOLD' || s.mode === 'BYPASS') && plan && plan.min_soc != null
+  && s.soc_end != null && s.soc_end <= plan.min_soc + 0.5;
+const modeLabel = (s, plan) => isEmptyIdle(s, plan) ? 'idle (empty)' : (MODE_NAME[s.mode] || s.mode);
 const PHASE = ['#a8d4ff', '#5aa0ff', '#2c5fb8'];
 const STRING = ['#ffeca0', '#ffd45a', '#ebaa1e', '#be7d0a', '#965f05', '#784b05'];
 const WX = { clear: ['☀️', '🌙'], partly: ['⛅', '☁️'], cloudy: ['☁️', '☁️'], fog: ['🌫️', '🌫️'],
@@ -275,9 +279,9 @@ function renderFlow(s) {
 // ---------- price chart ----------
 function renderPrices(prices, plan, shadow) {
   const now = new Date();
-  const modes = {}, smodes = {};
-  ((plan && plan.slots) || []).forEach(s => modes[new Date(s.start).getTime()] = s.mode);
-  ((shadow && shadow.slots) || []).forEach(s => smodes[new Date(s.start).getTime()] = s.mode);
+  const modes = {}, smodes = {}, labels = {}, slabels = {};
+  ((plan && plan.slots) || []).forEach(s => { const t = new Date(s.start).getTime(); modes[t] = s.mode; labels[t] = modeLabel(s, plan); });
+  ((shadow && shadow.slots) || []).forEach(s => { const t = new Date(s.start).getTime(); smodes[t] = s.mode; slabels[t] = modeLabel(s, shadow); });
   document.getElementById('shadow-legend').hidden = !shadow;
   const cur = prices.find(p => { const t = new Date(p.start); return t <= now && now < new Date(t.getTime() + 9e5); });
   document.getElementById('price').textContent = cur ? Math.round(cur.price * 100) : '–';
@@ -294,7 +298,7 @@ function renderPrices(prices, plan, shadow) {
     const end = new Date(t.getTime() + 9e5);
     const col = (t <= now && now < end) ? C.now : end <= now ? C.past : (C[modes[t.getTime()]] || C.BYPASS);
     const sm = smodes[t.getTime()];
-    bars += `<rect x="${x}" y="${H - h}" width="2.4" height="${h}" fill="${col}"><title>${day(p.start)} ${hm(p.start)}  ${(p.price * 100).toFixed(1)} ¢  ${MODE_NAME[modes[t.getTime()]] || ''}${sm ? ' · shadow: ' + MODE_NAME[sm] : ''}</title></rect>`;
+    bars += `<rect x="${x}" y="${H - h}" width="2.4" height="${h}" fill="${col}"><title>${day(p.start)} ${hm(p.start)}  ${(p.price * 100).toFixed(1)} ¢  ${labels[t.getTime()] || ''}${sm ? ' · shadow: ' + slabels[t.getTime()] : ''}</title></rect>`;
     if (sm && end > now) bars += `<rect x="${x}" y="${H + 2}" width="2.4" height="4" fill="${C[sm] || C.BYPASS}"/>`;
   });
   const W = x + 3;
@@ -317,17 +321,20 @@ function renderPrices(prices, plan, shadow) {
 function planSegments(plan, n) {
   const segs = [];
   plan.slots.forEach(s => {
-    const last = segs[segs.length - 1];
-    if (last && last.mode === s.mode) { last.end = s.start; last.prices.push(s.price); last.soc = s.soc_end; }
-    else segs.push({ mode: s.mode, start: s.start, end: s.start, prices: [s.price], soc: s.soc_end });
+    const last = segs[segs.length - 1], label = modeLabel(s, plan);
+    if (last && last.label === label) { last.end = s.start; last.prices.push(s.price); last.soc = s.soc_end; }
+    else segs.push({ mode: s.mode, label, start: s.start, end: s.start, prices: [s.price], soc: s.soc_end });
   });
   return segs.slice(0, n).map(g => {
     const end = new Date(new Date(g.end).getTime() + 9e5).toISOString();
     const pmin = Math.min(...g.prices) * 100, pmax = Math.max(...g.prices) * 100;
-    const when = (isToday(g.start) ? '' : day(g.start) + ' ') + `${hm(g.start)}–${hm(end)}`;
+    // an end at 00:00 belongs to the day before; show the day again when the block crosses midnight
+    const endDay = new Date(new Date(end).getTime() - 1).toDateString();
+    const endTag = endDay !== new Date(g.start).toDateString() ? day(new Date(end).getTime() - 1) + ' ' : '';
+    const when = (isToday(g.start) ? '' : day(g.start) + ' ') + `${hm(g.start)}–${endTag}${hm(end)}`;
     const pr = pmin.toFixed(0) === pmax.toFixed(0) ? `${pmin.toFixed(0)}¢` : `${pmin.toFixed(0)}–${pmax.toFixed(0)}¢`;
     return `<tr><td style="white-space:nowrap">${when}</td>
-      <td><span class="pill" style="background:${MODE[g.mode]}22;color:${MODE[g.mode]}">${MODE_NAME[g.mode] || g.mode}</span></td>
+      <td><span class="pill" style="background:${MODE[g.mode]}22;color:${MODE[g.mode]}">${g.label}</span></td>
       <td class="num" style="white-space:nowrap">${pr}</td><td class="num" style="white-space:nowrap">→${Math.round(g.soc)}%</td></tr>`;
   }).join('');
 }
@@ -344,7 +351,7 @@ function renderPlan(plan, shadow) {
   if (!plan) { document.getElementById('mode').textContent = 'no plan'; return; }
   const s0 = plan.slots[0];
   const m = document.getElementById('mode');
-  m.textContent = (MODE_NAME[s0.mode] || s0.mode) + (s0.power_w ? ` ${s0.power_w} W` : '');
+  m.textContent = modeLabel(s0, plan) + (s0.power_w ? ` ${s0.power_w} W` : '');
   m.style.color = MODE[s0.mode];
   document.getElementById('net').textContent = `€${(plan.grid_saving_eur - plan.wear_eur).toFixed(2)} net · planner ${plan.planner || 'v1'}`;
   document.getElementById('plansum').textContent = planSummary(plan) + (plan.shadow ? ' · executor dry run' : '');
@@ -353,7 +360,7 @@ function renderPlan(plan, shadow) {
   box.hidden = !shadow;
   if (!shadow) return;
   const t0 = shadow.slots[0], sm = document.getElementById('shadow-mode');
-  sm.textContent = (MODE_NAME[t0.mode] || t0.mode) + (t0.power_w ? ` ${t0.power_w} W` : '');
+  sm.textContent = modeLabel(t0, shadow) + (t0.power_w ? ` ${t0.power_w} W` : '');
   sm.style.color = MODE[t0.mode];
   document.getElementById('shadow-name').textContent = `(planner ${shadow.planner}, not sent to the battery)`;
   document.getElementById('shadow-net').textContent = `€${(shadow.grid_saving_eur - shadow.wear_eur).toFixed(2)} net`;

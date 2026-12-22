@@ -6,6 +6,6 @@ dtoverlay=disable-bt
 
 # 3.5in SPI TFT (ILI9486, piscreen-compatible): removed from the HEMS Pi on
 # 2026-12-12. Only add these two lines on a Pi that has the TFT; the portrait
-# rotation is done in software (display.py, hems-display.service)
+# rotation is done in software (tft/tft.py, tft/hems-tft.service)
 #dtparam=spi=on
 #dtoverlay=piscreen,speed=16000000,rotate=90

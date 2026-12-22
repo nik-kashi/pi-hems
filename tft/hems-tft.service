@@ -1,0 +1,17 @@
+# HEMS status screen on a Pi with the 3.5" SPI TFT (not the HEMS Pi itself).
+# Install: copy tft.py to /opt/hems-tft/ and this file to /etc/systemd/system/,
+# then: systemctl enable --now hems-tft
+[Unit]
+Description=HEMS status screen on the 3.5in TFT (reads the HEMS web API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=HEMS_URL=http://hems.home
+ExecStart=/usr/bin/python3 /opt/hems-tft/tft.py
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

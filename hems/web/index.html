@@ -103,12 +103,11 @@
     <div id="chart" style="margin-top: 12px;" title="Open price history"></div>
     <div class="legend">
       <span><i style="background: var(--charge)"></i>charge</span>
-      <span><i style="background: var(--discharge)"></i>discharge / self-use</span>
-      <span><i style="background: var(--bypass)"></i>bypass / hold</span>
+      <span><i style="background: var(--discharge)"></i>self-use</span>
+      <span><i style="background: var(--bypass)"></i>hold</span>
       <span><i style="background: #d2a028"></i>sell solar</span>
       <span><i style="background: #3c78c8"></i>export</span>
       <span><i style="background: var(--now)"></i>now</span>
-      <span id="shadow-legend" hidden><i style="height:3px;vertical-align:3px;background:var(--muted)"></i>strip: shadow plan</span>
     </div>
   </section>
 
@@ -120,13 +119,6 @@
     </div>
     <p class="muted" id="plansum" style="margin: 6px 0 10px;"></p>
     <table><tbody id="segments"></tbody></table>
-    <div id="shadow" hidden>
-      <h3 style="font-size: 14px; margin: 14px 0 2px;">Shadow plan <span class="muted" id="shadow-name"></span></h3>
-      <div class="row"><span class="mode" id="shadow-mode" style="font-size: 16px">–</span>
-        <span class="muted" id="shadow-net"></span></div>
-      <p class="muted" id="shadowsum" style="margin: 6px 0 10px;"></p>
-      <table><tbody id="shadow-segments"></tbody></table>
-    </div>
   </section>
 
   <section class="card" aria-labelledby="h-car">
@@ -181,7 +173,7 @@ const C = { solar: '#ffc83c', grid: '#5aa0ff', battery: '#50d278', home: '#dfe4e
             HOLD: '#78467d', SELF: '#cc7830', SELL_SOLAR: '#d2a028', EXPORT: '#3c78c8' };
 const MODE = { CHARGE: '#50d278', DISCHARGE: '#ff963c', BYPASS: '#96a0b4',
                HOLD: '#96a0b4', SELF: '#ff963c', SELL_SOLAR: '#ffc83c', EXPORT: '#5aa0ff' };
-const MODE_NAME = { CHARGE: 'charge', DISCHARGE: 'discharge', BYPASS: 'bypass', HOLD: 'hold',
+const MODE_NAME = { CHARGE: 'charge', BYPASS: 'bypass', HOLD: 'hold',
                     SELF: 'self-use', SELL_SOLAR: 'sell solar', EXPORT: 'export' };
 // hold/bypass with the battery at its minimum SOC: nothing is held, the battery is just idle
 const isEmptyIdle = (s, plan) => (s.mode === 'HOLD' || s.mode === 'BYPASS') && plan && plan.min_soc != null
@@ -277,12 +269,10 @@ function renderFlow(s) {
 }
 
 // ---------- price chart ----------
-function renderPrices(prices, plan, shadow) {
+function renderPrices(prices, plan) {
   const now = new Date();
-  const modes = {}, smodes = {}, labels = {}, slabels = {};
+  const modes = {}, labels = {};
   ((plan && plan.slots) || []).forEach(s => { const t = new Date(s.start).getTime(); modes[t] = s.mode; labels[t] = modeLabel(s, plan); });
-  ((shadow && shadow.slots) || []).forEach(s => { const t = new Date(s.start).getTime(); smodes[t] = s.mode; slabels[t] = modeLabel(s, shadow); });
-  document.getElementById('shadow-legend').hidden = !shadow;
   const cur = prices.find(p => { const t = new Date(p.start); return t <= now && now < new Date(t.getTime() + 9e5); });
   document.getElementById('price').textContent = cur ? Math.round(cur.price * 100) : '–';
   document.getElementById('level').textContent = cur ? cur.level.replace('_', ' ').toLowerCase() : 'no price data';
@@ -297,9 +287,7 @@ function renderPrices(prices, plan, shadow) {
     const h = 6 + (H - 6) * (p.price - lo) / span;
     const end = new Date(t.getTime() + 9e5);
     const col = (t <= now && now < end) ? C.now : end <= now ? C.past : (C[modes[t.getTime()]] || C.BYPASS);
-    const sm = smodes[t.getTime()];
-    bars += `<rect x="${x}" y="${H - h}" width="2.4" height="${h}" fill="${col}"><title>${day(p.start)} ${hm(p.start)}  ${(p.price * 100).toFixed(1)} ¢  ${labels[t.getTime()] || ''}${sm ? ' · shadow: ' + slabels[t.getTime()] : ''}</title></rect>`;
-    if (sm && end > now) bars += `<rect x="${x}" y="${H + 2}" width="2.4" height="4" fill="${C[sm] || C.BYPASS}"/>`;
+    bars += `<rect x="${x}" y="${H - h}" width="2.4" height="${h}" fill="${col}"><title>${day(p.start)} ${hm(p.start)}  ${(p.price * 100).toFixed(1)} ¢  ${labels[t.getTime()] || ''}</title></rect>`;
   });
   const W = x + 3;
   const ticks = [];
@@ -309,8 +297,8 @@ function renderPrices(prices, plan, shadow) {
   }
   document.getElementById('chart').innerHTML =
     `<div style="display:flex;gap:8px;align-items:stretch">
-       <svg viewBox="0 0 ${W} ${H + 6}" preserveAspectRatio="none" style="height:116px;flex:1;min-width:0" role="img"
-            aria-label="15-minute prices, coloured by planned battery mode; the strip below shows the shadow plan">${bars}</svg>
+       <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:109px;flex:1;min-width:0" role="img"
+            aria-label="15-minute prices, coloured by planned battery mode">${bars}</svg>
        <div class="muted" style="display:flex;flex-direction:column;justify-content:space-between;font-size:11px;text-align:right">
          <span>${(hi * 100).toFixed(0)}¢</span><span>${(lo * 100).toFixed(0)}¢</span></div>
      </div>
@@ -347,25 +335,15 @@ function planSummary(plan) {
     (plan.max_soc != null ? ` (limits ${plan.min_soc}–${plan.max_soc}%)` : '') + ` · planned ${hm(plan.created)}`;
 }
 
-function renderPlan(plan, shadow) {
+function renderPlan(plan) {
   if (!plan) { document.getElementById('mode').textContent = 'no plan'; return; }
   const s0 = plan.slots[0];
   const m = document.getElementById('mode');
   m.textContent = modeLabel(s0, plan) + (s0.power_w ? ` ${s0.power_w} W` : '');
   m.style.color = MODE[s0.mode];
-  document.getElementById('net').textContent = `€${(plan.grid_saving_eur - plan.wear_eur).toFixed(2)} net · planner ${plan.planner || 'v1'}`;
-  document.getElementById('plansum').textContent = planSummary(plan) + (plan.shadow ? ' · executor dry run' : '');
+  document.getElementById('net').textContent = `€${(plan.grid_saving_eur - plan.wear_eur).toFixed(2)} net`;
+  document.getElementById('plansum').textContent = planSummary(plan);
   document.getElementById('segments').innerHTML = planSegments(plan, 10);
-  const box = document.getElementById('shadow');
-  box.hidden = !shadow;
-  if (!shadow) return;
-  const t0 = shadow.slots[0], sm = document.getElementById('shadow-mode');
-  sm.textContent = modeLabel(t0, shadow) + (t0.power_w ? ` ${t0.power_w} W` : '');
-  sm.style.color = MODE[t0.mode];
-  document.getElementById('shadow-name').textContent = `(planner ${shadow.planner}, not sent to the battery)`;
-  document.getElementById('shadow-net').textContent = `€${(shadow.grid_saving_eur - shadow.wear_eur).toFixed(2)} net`;
-  document.getElementById('shadowsum').textContent = planSummary(shadow);
-  document.getElementById('shadow-segments').innerHTML = planSegments(shadow, 6);
 }
 
 // ---------- EV charger (read only) ----------
@@ -383,7 +361,7 @@ function evRanges(slots) {   // consecutive 15-min slots -> "02:00–05:45"
 }
 function renderEv(ev) {
   if (!ev) return '<dt>smart</dt><dd>not running</dd>';
-  let h = `<dt>smart</dt><dd>${EVMODE[ev.mode] || ev.mode}${ev.dry_run ? ' (dry run)' : ''} · ${ev.set_a != null ? ev.set_a + ' A' : ''}</dd>`;
+  let h = `<dt>smart</dt><dd>${ev.full ? 'car full' : EVMODE[ev.mode] || ev.mode}${ev.dry_run ? ' (dry run)' : ''} · ${ev.set_a != null ? ev.set_a + ' A' : ''}</dd>`;
   if (ev.delivered_kwh != null)
     h += `<dt>target</dt><dd>${ev.delivered_kwh.toFixed(1)} of ${ev.target_kwh} kWh · by ${new Date(ev.deadline).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}</dd>`;
   if (ev.error) h += `<dt>problem</dt><dd style="color:${C.red}">${ev.error}</dd>`;
@@ -415,7 +393,7 @@ function renderExec(ex, st) {
   if (!ex) { el.innerHTML = '<dt>status</dt><dd>not running</dd>'; return; }
   const age = (st - ex.ts).toFixed(0);
   const d = ex.device || {};
-  el.innerHTML = `<dt>mode</dt><dd style="color:${MODE[ex.mode] || C.fg}">${MODE_NAME[ex.mode] || ex.mode}${ex.dry_run ? ' (dry run)' : ' · live'}</dd>
+  el.innerHTML = `<dt>mode</dt><dd style="color:${MODE[ex.mode] || C.fg}">${MODE_NAME[ex.mode] || ex.mode}${ex.dry_run ? ' (dry run)' : ' · live'}${ex.battery_full ? ' · battery full' : ''}</dd>
     <dt>device</dt><dd>acMode ${d.acMode} · in ${d.inputLimit} W · out ${d.outputLimit} W · smartMode ${d.smartMode}</dd>
     <dt>grid</dt><dd>${ex.grid_w != null ? ex.grid_w + ' W' : '–'}</dd>
     <dt>last step</dt><dd${age > 15 ? ' style="color:#ff7864"' : ''}>${age} s ago</dd>`;
@@ -446,8 +424,8 @@ async function tick() {
     const w = s && s.weather;
     document.getElementById('weather').textContent = w ? `${(WX[w.kind] || WX.cloudy)[w.is_day ? 0 : 1]} ${Math.round(w.temp_c)}°C` : '';
     renderFlow(s);
-    renderPrices(d.prices || [], d.plan, d.plan_shadow);
-    renderPlan(d.plan, d.plan_shadow);
+    renderPrices(d.prices || [], d.plan);
+    renderPlan(d.plan);
     renderExec(d.executor, d.server_time);
     renderCar(d.charger, d.server_time, d.ev);
     renderSys(s && s.res);

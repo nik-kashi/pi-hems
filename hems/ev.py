@@ -20,11 +20,14 @@ POST /api/ev/target); it stays until changed and applies at once:
 Re-planned every loop with the measured energy, so a slower car or a pause
 self-corrects. When the target is reached the charger stays at 0 A until
 unplugged; past the deadline it charges normally until the target is reached.
+A car that takes no power for EV_FULL_MIN while current is offered (Mode 3 B:
+connected, not charging) is full, or its own charge limit is reached: the
+session is done then too.
 
 Modes (in /run/hems/ev.json for the web page and the kiosk):
   idle      no car                          -> 0 A (a car plugged in waits for the plan)
   smart     planned charging                -> EV_MAX_A or 0 A
-  done      target reached                  -> 0 A
+  done      target reached, or car full     -> 0 A
   normal    skipped from the kiosk          -> EV_MAX_A for the rest of the session
   late      deadline passed, target not met -> EV_MAX_A
 The skip is /var/lib/hems/ev-override.json, written by web.py (POST
@@ -60,7 +63,7 @@ OVERRIDE = "/var/lib/hems/ev-override.json"
 TARGET = "/var/lib/hems/ev-target.json"
 STATE = "/run/hems/ev.json"
 CHARGER = "/run/hems/charger.json"   # logger: live session incl. its peak power
-DISPLAY = "/run/hems/state.json"     # display: SolarFlow values (battery grid charging)
+LIVE = "/run/hems/state.json"        # state.py: SolarFlow values (battery grid charging)
 SLOT = timedelta(minutes=C.SLOT_MIN)
 H = C.SLOT_MIN / 60
 
@@ -129,8 +132,9 @@ def target_kwh():
     return C.EV_TARGET_KWH
 
 
-def decide(now, live, session, override, price, max_w=0, target=None):
-    """(amps, state dict) for this moment."""
+def decide(now, live, session, override, price, max_w=0, target=None, full=False):
+    """(amps, state dict) for this moment. full = the car took no power while
+    current was offered (Controller.car_full)."""
     target = C.EV_TARGET_KWH if target is None else target
     st = {"ts": time.time(), "dry_run": C.EV_DRY_RUN, "target_kwh": target,
           "override": override, "slots": []}
@@ -152,6 +156,9 @@ def decide(now, live, session, override, price, max_w=0, target=None):
     if need <= 0.05:
         st.update(mode="done", why=f"{target} kWh charged")
         return 0, st
+    if full:
+        st.update(mode="done", full=True, why=f"car full: it took no power for {C.EV_FULL_MIN} min")
+        return 0, st
     if now >= deadline:
         st.update(mode="late", why="deadline passed: charging until the target")
         return C.EV_MAX_A, st
@@ -172,6 +179,8 @@ class Controller:
         self.changed_at = 0.0       # when the setpoint last changed (for the check)
         self.checked = True
         self.guard = EvGuard()
+        self.idle_since = None      # the car has taken no power while current was offered since then
+        self.full = None            # start of the session whose car was found full
 
     def override(self, session):
         """The skip, bound to the current session; None when it does not apply."""
@@ -202,13 +211,13 @@ class Controller:
                 log("skip cleared (car unplugged)")
         live_session = (load(CHARGER) or {}).get("session") or {}
         amps, st = decide(now, live, session, self.override(session), prices(), live_session.get("max_w"),
-                            target_kwh())
+                          target_kwh(), self.car_full(live, session, time.time()))
         # fuse guard: the HEMS is the charger's load balancer
         try:
             p1 = devices.read_p1()
         except Exception:
             p1 = None
-        sf = (load(DISPLAY) or {}).get("sf") or {}
+        sf = (load(LIVE) or {}).get("sf") or {}
         bat_in = sf.get("grid_to_bat_w") if time.time() - sf.get("ts", 0) < 10 else 0
         self.guard.observe(time.time(), p1["phases_w"] if p1 else None, p1["msg"] if p1 else None,
                            live["currents_a"], bat_in)
@@ -233,6 +242,25 @@ class Controller:
         st["charger"] = {"mode3": live["mode3"], "power_w": live["power_w"], "max_a": live["max_a"],
                          "valid_s": live.get("valid_s"), "ems_used": live.get("ems_used")}
         save(STATE, st)
+
+    def car_full(self, live, session, now):
+        """True once this session's car took no power for EV_FULL_MIN while the
+        charger offered at least EV_MIN_A (Mode 3 B = connected, not charging).
+        Forgotten at plug-out (and on a restart, when it is found again)."""
+        if session is None:
+            self.idle_since = self.full = None
+            return False
+        if self.full != session["start"]:
+            offered = (self.sent or 0) >= C.EV_MIN_A and live["max_a"] >= C.EV_MIN_A
+            if offered and live["mode3"][:1] == "B" and live["power_w"] < C.EV_FULL_W:
+                self.idle_since = self.idle_since or now
+                if now - self.idle_since >= C.EV_FULL_MIN * 60:
+                    self.full = session["start"]
+                    log(f"car full: no power for {C.EV_FULL_MIN} min at {live['max_a']:g} A, "
+                        f"{(live['energy_wh'] - session['start_wh']) / 1000:.1f} kWh this session")
+            else:
+                self.idle_since = None
+        return self.full == session["start"]
 
     def write(self, amps):
         try:

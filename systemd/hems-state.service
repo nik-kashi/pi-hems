@@ -1,10 +1,10 @@
 [Unit]
-Description=HEMS live state for the web page (+ TFT status screen if present)
+Description=HEMS live state for the web page (P1 meter + SolarFlow every 2 s, weather, CPU/RAM/disk)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 /opt/hems/display.py
+ExecStart=/usr/bin/python3 /opt/hems/state.py
 Restart=always
 RestartSec=5
 Nice=10

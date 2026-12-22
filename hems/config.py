@@ -38,9 +38,8 @@ WEAR_EUR_PER_KWH = 0.02
 
 # Net metering (saldering) ends on this date. Before it, an exported kWh is
 # netted against an imported one at the same all-in price (we import far more
-# than we export over the year), so in DISCHARGE slots the battery runs at the
-# planned power and exports what the house does not use. From this date on
-# DISCHARGE is zero-export again (load follower). None = never export.
+# than we export over the year), so the planner values exports at the all-in
+# price; from this date on at the spot price. None = no net metering.
 SALDERING_UNTIL = "2027-01-01"
 
 # Value of exported energy (battery or solar) in the web page's profit, for
@@ -50,24 +49,21 @@ SALDERING_UNTIL = "2027-01-01"
 EXPORT_PRICE = "energy"
 
 # --- house -------------------------------------------------------------------
-# Flat house load: planner v1's discharge cap after saldering, and planner v2's
-# fallback when the energy log has fewer than 2 days at home (forecast.py).
+# Flat house load: the planner's fallback when the energy log has fewer than
+# 2 days at home (forecast.py).
 # Measured Nov-Dec 2026: 22.5 kWh/day without the car, ~1.1 kW in peak hours.
 HOUSE_LOAD_W = 900
 
 # --- planner -----------------------------------------------------------------
-# Planner v2 (self-consumption, 2026-12-21): plans grid charging, solar and
-# battery use against a house load forecast and a solar forecast, with the
-# import price (all-in) and the export price per slot (all-in while saldering
-# lasts, then Tibber's spot price = the 'energy' part). Before this date v1 is
-# live and v2 runs in shadow (/run/hems/plan-shadow.json); from it, v2 is live
-# and v1 is the shadow. None = v1 stays live.
-PLANNER_V2_FROM = "2026-12-22"   # brought forward from 2026-12-25 after the acMode 2 test passed
+# Self-consumption plan (planner v2, live since 2026-12-22; v1 was retired the
+# same day): grid charging, solar and battery use against a house load and a
+# solar forecast, with the import price (all-in) and the export price per slot
+# (all-in while saldering lasts, then Tibber's spot price = the 'energy' part).
 LOAD_FC_DAYS = 7             # house load forecast: mean of the same slot over this many days
 SOLAR_FC_DAYS = 3            # solar forecast (until the weather-based one): mean of the last days
 AWAY_DAY_FRACTION = 0.4      # days below this share of a typical day (75th percentile) count as away
 SLOT_MIN = 15
-MIN_ACTION_W = 100           # planned power below this counts as BYPASS
+MIN_ACTION_W = 100           # planned power below this counts as HOLD
 END_VALUE_QUANTILE = 0.25    # value of energy left at horizon end: this price
                              # quantile x ETA_DISCHARGE - wear
 
@@ -83,6 +79,16 @@ SOLAR_AC_FRAC = 0.9          # HOLD / SELL_SOLAR: AC output at most this share o
 HOLD_SOLAR_ON_W = 50         # HOLD feeds solar to the house above this solar input ...
 HOLD_SOLAR_OFF_W = 20        # ... until it drops below this (hysteresis around sunrise/sunset)
 DEADBAND_W = 15              # ignore smaller output corrections
+# Battery full (SOC at socSet) in HOLD / SELL_SOLAR / SELF: the device curtails the
+# solar it cannot store, so the output steps up to find what is left (see executor.py)
+FULL_STEP_W = 100            # step up while the battery does not discharge
+FULL_DISCHARGE_W = 30        # battery output above this: the output is above the solar
+FULL_MARGIN_W = 20           # a step down goes to this far below the solar
+FULL_RETRY_S = 60            # after a step down, wait this long before stepping up again
+# The device shows other limits than were sent this long ago -> send them again,
+# waiting twice as long each time while it keeps differing (up to RESEND_MAX_S)
+RESEND_S = 30
+RESEND_MAX_S = 600
 # fuse guard (guard.py): the meter reports watts, not amps, so keep a margin
 # below the fuse for power factor, low mains voltage and reaction time
 BATTERY_PHASE = 2            # index into phases_w: L3
@@ -95,7 +101,7 @@ GUARD_MIN_DATA_S = 10        # data needed before charging may start
 GUARD_RAISE_S = 30           # min time between raising the charge power
 GUARD_DEADBAND_W = 50        # ignore smaller corrections
 GUARD_AC_LAG_S = 6           # the P1 may still show battery power from this long ago
-P1_STALE_S = 10              # older P1 data -> stop discharging
+P1_STALE_S = 10              # P1 messageId unchanged this long -> stop discharging
 PLAN_STALE_S = 20 * 60       # older plan -> BYPASS
 
 # --- EV smart charging (ev.py) ----------------------------------------------
@@ -112,6 +118,11 @@ EV_WINDOW_H = 24
 EV_MAX_A = 16                # current in charge slots (station limit 16 A, 3-phase)
 EV_POWER_KW = 11.0           # planning power until the session has measured it
 EV_WRITE_S = 10              # re-send the setpoint this often (ValidityTime is 60 s)
+# A car that takes no power for EV_FULL_MIN while current is offered (Mode 3 B:
+# connected, not charging) is full, or its own charge limit is reached: the
+# session counts as done (0 A). The kiosk's skip still gives normal charging.
+EV_FULL_MIN = 10
+EV_FULL_W = 100              # below this the car takes no power
 # Fuse guard for the car (ev_guard.py). With the Alfen data source set to
 # "Energy Management System" the charger no longer reads the P1 meter itself:
 # the HEMS is its load balancer. Car current = SAFE_A - highest other load on

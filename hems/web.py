@@ -31,7 +31,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FILES = {
     "state": "/run/hems/state.json",
     "plan": "/run/hems/plan.json",
-    "plan_shadow": "/run/hems/plan-shadow.json",
     "executor": "/run/hems/executor.json",
     "charger": "/run/hems/charger.json",
     "ev": "/run/hems/ev.json",
@@ -64,9 +63,8 @@ def _prices():
 
 def api_state():
     out = {k: _load(v) for k, v in FILES.items()}
-    for k in ("plan", "plan_shadow"):
-        if out[k]:
-            out[k]["slots"] = out[k]["slots"][:200]
+    if out["plan"]:
+        out["plan"]["slots"] = out["plan"]["slots"][:200]
     out["prices"] = _prices()
     out["ev_override"] = _load(EV_OVERRIDE)   # fresher than ev.json right after a skip
     kwh = (_load(EV_TARGET) or {}).get("kwh")

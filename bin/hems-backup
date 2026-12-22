@@ -15,7 +15,7 @@ MNT=/mnt/hems-backup
 KEEP_DAYS=60
 PATHS=(
   /etc/hems                      # Tibber token
-  /var/lib/hems                  # energy log, decisions, price archive
+  /var/lib/hems                  # energy log, plan log, price archive
   /opt/hems                      # deployed code (also on GitHub)
   /etc/systemd/system/hems-*.service /etc/systemd/system/hems-*.timer /usr/local/bin/hems-*
   /etc/ssh/sshd_config.d /root/.ssh

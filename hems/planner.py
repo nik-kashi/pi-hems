@@ -1,39 +1,28 @@
 #!/usr/bin/env python3
-"""HEMS battery planner (v1 and v2).
+"""HEMS battery planner: a self-consumption plan with house load and solar forecasts.
 
-Every slot (15 min) the battery is in one of three modes:
-  CHARGE     charge from the grid
-  BYPASS     hold; house runs on grid (solar may still charge)
-  DISCHARGE  until saldering ends (config SALDERING_UNTIL): planned power,
-             exporting what the house does not use (export is worth the
-             all-in price); after that: self-use, cover house load, never export
-
-The plan is a linear program over all slots with known Tibber prices:
-  minimise   sum p_t*c_t  -  sum (p_t - wear)*d_t  -  V_end * (SOC_end - SOC_now)
-  subject to SOC_t = SOC_now + sum_{j<=t} (eta_c*c_j - d_j/eta_d)
-             MIN_SOC <= SOC_t <= MAX_SOC
-             0 <= c_t <= CHARGE_MAX,  0 <= d_t <= DISCHARGE_MAX  (min(DISCHARGE_MAX, house load) after saldering)
-(c, d = AC energy per slot in kWh, SOC in kWh at the cells.)
-
-A charge/discharge pair is only chosen when
-  discharge price > charge price / (eta_c * eta_d) + wear
-which is exactly the break-even rule, applied across the whole horizon.
+Every slot (15 min) a linear program over all slots with known Tibber prices
+(see make_plan) plans grid charging, solar and battery use against a house
+load and solar forecast (forecast.py), with the all-in import price and a
+per-slot export price: the all-in price while saldering lasts (config
+SALDERING_UNTIL), then the spot price (Tibber's 'energy' part). The first slot
+becomes one mode, CHARGE / HOLD / SELF / SELL_SOLAR / EXPORT, which
+executor.py turns into SolarFlow commands.
 
 Re-planned every slot with the measured SOC, so forecast errors self-correct.
 MIN_SOC/MAX_SOC are read from the device (minSoc/socSet as set in the Zendure
 app), so lowering the charge limit there (e.g. 60 % while away) is followed
 within 30 s; config values are the fallback. The wear cost stays fixed.
 
-Planner v2 (make_plan_v2, from config PLANNER_V2_FROM): self-consumption plan
-with a house load and solar forecast (forecast.py), all-in import price and a
-per-slot export price (all-in while saldering lasts, then spot). Modes CHARGE /
-HOLD / SELF / SELL_SOLAR / EXPORT. Both planners run every slot: the live one
-goes to /run/hems/plan.json, the other to /run/hems/plan-shadow.json, and
-/var/lib/hems/plan-compare-YYYY-MM.csv logs both side by side.
+The plan goes to /run/hems/plan.json. The first plan of each slot is logged in
+/var/lib/hems/plan-log-YYYY-MM.csv, one row per slot; what the battery really
+did is in the energy log (energy-YYYY-MM.csv, same slot start). Planner v1
+(price arbitrage: CHARGE / BYPASS / DISCHARGE with a flat house load, live
+until 2026-12-22) was retired that day; it is in the git history.
 
 Usage:
-  planner.py                  run as service (writes /run/hems/plan.json for the executor)
-  planner.py --print [--v1|--v2]  compute the plans now and print the live one (or v1/v2)
+  planner.py           run as service (writes /run/hems/plan.json for the executor)
+  planner.py --print   compute the plan now and print it
 """
 import csv
 import json
@@ -52,10 +41,8 @@ import forecast
 import tibber
 
 PLAN_FILE = "/run/hems/plan.json"
-SHADOW_FILE = "/run/hems/plan-shadow.json"
-DECISION_DIR = "/var/lib/hems"
+DATA_DIR = "/var/lib/hems"
 H = C.SLOT_MIN / 60  # hours per slot
-V2_FROM = datetime.fromisoformat(C.PLANNER_V2_FROM).date() if getattr(C, "PLANNER_V2_FROM", None) else None
 TIE_EUR = 0.001      # EUR/kWh: with saldering, house use and export are worth the same
 
 
@@ -83,84 +70,8 @@ def soc_limits(sf):
     return C.MIN_SOC, C.MAX_SOC
 
 
-def make_plan(now, soc_pct, slots, min_soc=C.MIN_SOC, max_soc=C.MAX_SOC):
-    """Return plan dict for the slots from the current one to the last known price."""
-    cur = slot_start(now)
-    slots = [s for s in slots if s[0] >= cur]
-    n = len(slots)
-    if n == 0:
-        return None
-    prices = np.array([s[1] for s in slots])
-
-    cap = C.CAPACITY_KWH
-    e_now = soc_pct / 100 * cap
-    e_min = min(min_soc / 100 * cap, e_now)     # never infeasible if already below
-    e_max = max(max_soc / 100 * cap, e_now)     # above the limit: only discharge
-    eta_c, eta_d, wear = C.ETA_CHARGE, C.ETA_DISCHARGE, C.WEAR_EUR_PER_KWH
-
-    # remaining fraction of the current slot
-    frac = np.ones(n)
-    frac[0] = max(0.05, 1 - (now - cur).total_seconds() / (C.SLOT_MIN * 60))
-
-    c_max = C.CHARGE_MAX_W / 1000 * H * frac
-    export = np.array([export_allowed(s[0]) for s in slots])
-    d_max = np.where(export, C.DISCHARGE_MAX_W,
-                     min(C.DISCHARGE_MAX_W, C.HOUSE_LOAD_W)) / 1000 * H * frac
-
-    v_end = max(0.0, float(np.quantile(prices, C.END_VALUE_QUANTILE)) * eta_d - wear)
-
-    # x = [c_0..c_{n-1}, d_0..d_{n-1}]
-    cost = np.concatenate([prices - v_end * eta_c, -(prices - wear) + v_end / eta_d])
-
-    L = np.tril(np.ones((n, n)))                 # cumulative sum
-    A_soc = np.hstack([eta_c * L, -L / eta_d])   # SOC_t - e_now
-    A_ub = np.vstack([A_soc, -A_soc])
-    b_ub = np.concatenate([np.full(n, e_max - e_now), np.full(n, e_now - e_min)])
-    bounds = [(0, c) for c in c_max] + [(0, d) for d in d_max]
-
-    res = linprog(cost, A_ub=A_ub, b_ub=b_ub, bounds=bounds, method="highs")
-    if not res.success:
-        raise RuntimeError(f"LP failed: {res.message}")
-
-    c, d = res.x[:n], res.x[n:]
-    soc_kwh = e_now + A_soc @ res.x
-    out = []
-    for i, (start, price, level) in enumerate(slots):
-        dur_h = H * frac[i]
-        cw, dw = c[i] / dur_h * 1000, d[i] / dur_h * 1000
-        if cw >= C.MIN_ACTION_W:
-            mode, power = "CHARGE", round(cw)
-        elif dw >= C.MIN_ACTION_W:
-            mode, power = "DISCHARGE", round(dw)
-        else:
-            mode, power = "BYPASS", 0
-        out.append({"start": start.isoformat(), "price": price, "level": level,
-                    "mode": mode, "power_w": power, "export": bool(export[i]),
-                    "soc_end": round(100 * soc_kwh[i] / cap, 1)})
-
-    grid_saving = float(prices @ d - prices @ c)
-    return {
-        "planner": "v1",
-        "created": now.isoformat(timespec="seconds"),
-        "soc_now": soc_pct,
-        "min_soc": min_soc,
-        "max_soc": max_soc,
-        "shadow": C.EXECUTOR_DRY_RUN,
-        "v_end": round(v_end, 4),
-        "charged_kwh": round(float(c.sum()), 2),
-        "discharged_kwh": round(float(d.sum()), 2),
-        "grid_saving_eur": round(grid_saving, 2),
-        "wear_eur": round(float(d.sum()) * wear, 2),
-        "slots": out,
-    }
-
-
-def v2_live(now):
-    return V2_FROM is not None and now.date() >= V2_FROM
-
-
-def make_plan_v2(now, soc_pct, slots, spot, fc, min_soc=C.MIN_SOC, max_soc=C.MAX_SOC):
-    """Planner v2: self-consumption plan with house load and solar forecasts.
+def make_plan(now, soc_pct, slots, spot, fc, min_soc=C.MIN_SOC, max_soc=C.MAX_SOC):
+    """Self-consumption plan with house load and solar forecasts.
 
     Per slot t six AC/DC energy flows (kWh): g grid->battery, sb solar->cells,
     sh solar->house, sx solar->grid, dh battery->house, dx battery->grid.
@@ -242,7 +153,7 @@ def make_plan_v2(now, soc_pct, slots, spot, fc, min_soc=C.MIN_SOC, max_soc=C.MAX
     res = linprog(c, A_ub=A_ub, b_ub=np.array(b_ub), A_eq=A_eq, b_eq=b_eq,
                   bounds=list(zip(lb, ub)), method="highs")
     if not res.success:
-        raise RuntimeError(f"LP v2 failed: {res.message}")
+        raise RuntimeError(f"LP failed: {res.message}")
     v = {name: res.x[b * n:(b + 1) * n] for name, b in
          (("g", G), ("sb", SB), ("sh", SH), ("sx", SX), ("dh", DH), ("dx", DX), ("soc", SOC))}
 
@@ -274,7 +185,6 @@ def make_plan_v2(now, soc_pct, slots, spot, fc, min_soc=C.MIN_SOC, max_soc=C.MAX
         "soc_now": soc_pct,
         "min_soc": min_soc,
         "max_soc": max_soc,
-        "shadow": C.EXECUTOR_DRY_RUN,
         "v_end": round(v_end, 4),
         "charged_kwh": round(float(v["g"].sum()), 2),
         "discharged_kwh": round(disch, 2),
@@ -296,75 +206,51 @@ def write_plan(plan, path=PLAN_FILE):
     os.replace(tmp, path)
 
 
-def log_decision(plan, sf):
-    """One row per slot: what we planned vs. what the device actually did."""
+def _last_start(path):
+    """slot_start of the file's last row, or None."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 512))
+            lines = f.read().decode(errors="replace").splitlines()
+        return lines[-1].split(",", 1)[0] if lines else None
+    except OSError:
+        return None
+
+
+def log_plan(plan):
+    """One row per slot: the slot's first plan (a restart adds no second row).
+    What the battery really did is in energy-YYYY-MM.csv (same slot start)."""
     s0 = plan["slots"][0]
-    start = datetime.fromisoformat(s0["start"])
-    path = f"{DECISION_DIR}/decisions-{start:%Y-%m}.csv"
+    path = f"{DATA_DIR}/plan-log-{datetime.fromisoformat(s0['start']):%Y-%m}.csv"
+    if _last_start(path) == s0["start"]:
+        return
     new = not os.path.exists(path)
     with open(path, "a", newline="") as f:
         w = csv.writer(f)
         if new:
-            w.writerow(["slot_start", "price", "plan_mode", "plan_power_w", "soc",
-                        "dev_ac_mode", "dev_ac_in_w", "dev_ac_out_w", "dev_solar_w", "shadow"])
-        w.writerow([s0["start"], s0["price"], s0["mode"], s0["power_w"], plan["soc_now"],
-                    sf["ac_mode"], sf["grid_to_bat_w"], sf["to_home_w"], sf["solar_w"],
-                    int(plan["shadow"])])
-
-
-def log_compare(v1, v2, live, sf):
-    """One row per slot with both planners' first slot, for comparing v1 and v2."""
-    s1 = v1["slots"][0] if v1 else {}
-    s2 = v2["slots"][0] if v2 else {}
-    s0 = s2 or s1
-    start = datetime.fromisoformat(s0["start"])
-    path = f"{DECISION_DIR}/plan-compare-{start:%Y-%m}.csv"
-    new = not os.path.exists(path)
-    with open(path, "a", newline="") as f:
-        w = csv.writer(f)
-        if new:
-            w.writerow(["slot_start", "live", "price", "export_price", "load_fc_w", "solar_fc_w",
-                        "v1_mode", "v1_power_w", "v2_mode", "v2_power_w", "soc",
-                        "dev_ac_mode", "dev_ac_in_w", "dev_ac_out_w", "dev_solar_w"])
-        w.writerow([s0["start"], live, s0["price"], s2.get("export_price", ""), s2.get("load_w", ""),
-                    s2.get("solar_w", ""), s1.get("mode", ""), s1.get("power_w", ""),
-                    s2.get("mode", ""), s2.get("power_w", ""), sf["soc"],
-                    sf["ac_mode"], sf["grid_to_bat_w"], sf["to_home_w"], sf["solar_w"]])
+            w.writerow(["slot_start", "price", "export_price", "load_fc_w", "solar_fc_w",
+                        "mode", "power_w", "soc", "soc_end"])
+        w.writerow([s0["start"], s0["price"], s0["export_price"], s0["load_w"], s0["solar_w"],
+                    s0["mode"], s0["power_w"], plan["soc_now"], s0["soc_end"]])
 
 
 def print_plan(plan):
-    v2 = plan.get("planner") == "v2"
-    head = (f"plan {plan.get('planner', 'v1')} @ {plan['created']}  SOC {plan['soc_now']}% "
-            f"(limits {plan['min_soc']:g}-{plan['max_soc']:g}%)  charge {plan['charged_kwh']} kWh, "
-            f"discharge {plan['discharged_kwh']} kWh")
-    if v2:
-        head += (f", export {plan['exported_kwh']} kWh | forecast load {plan['load_fc_kwh']} kWh, "
-                 f"solar {plan['solar_fc_kwh']} kWh ({plan['forecast_days']} days)")
-    print(head + f"\n  saving €{plan['grid_saving_eur']} - wear €{plan['wear_eur']}  (end value €{plan['v_end']}/kWh)")
+    print(f"plan @ {plan['created']}  SOC {plan['soc_now']}% (limits {plan['min_soc']:g}-{plan['max_soc']:g}%)  "
+          f"charge {plan['charged_kwh']} kWh, discharge {plan['discharged_kwh']} kWh, "
+          f"export {plan['exported_kwh']} kWh | forecast load {plan['load_fc_kwh']} kWh, "
+          f"solar {plan['solar_fc_kwh']} kWh ({plan['forecast_days']} days)")
+    print(f"  saving €{plan['grid_saving_eur']} - wear €{plan['wear_eur']}  (end value €{plan['v_end']}/kWh)")
     prev = None
     for s in plan["slots"]:
-        if s["mode"] != prev or s["mode"] not in ("BYPASS", "HOLD"):
+        if s["mode"] != prev or s["mode"] != "HOLD":
             t = datetime.fromisoformat(s["start"])
-            extra = f"  load {s['load_w']:>4} W solar {s['solar_w']:>4} W  exp €{s['export_price']:.3f}" if v2 else ""
-            print(f"  {t:%a %H:%M}  {s['price']:.3f}  {s['mode']:<10} {s['power_w']:>5} W  -> SOC {s['soc_end']:5.1f}%{extra}")
+            print(f"  {t:%a %H:%M}  {s['price']:.3f}  {s['mode']:<10} {s['power_w']:>5} W  -> SOC {s['soc_end']:5.1f}%"
+                  f"  load {s['load_w']:>4} W solar {s['solar_w']:>4} W  exp €{s['export_price']:.3f}")
         prev = s["mode"]
 
 
-def plans(now, sf, limits):
-    """(live, shadow, v1, v2): both planners; v2 failing never stops the live plan."""
-    slots = tibber.slots()
-    v1 = v2 = None
-    try:
-        v1 = make_plan(now, sf["soc"], slots, *limits)
-    except Exception as e:
-        print(f"plan v1 failed: {e}", flush=True)
-    try:
-        v2 = make_plan_v2(now, sf["soc"], slots, tibber.spot_prices(), forecast.get(now), *limits)
-    except Exception as e:
-        print(f"plan v2 failed: {e}", flush=True)
-    if v2_live(now) and v2:
-        return v2, v1, v1, v2
-    return v1 or v2, (v2 if v1 else None), v1, v2
+def plan_now(now, sf, limits):
+    return make_plan(now, sf["soc"], tibber.slots(), tibber.spot_prices(), forecast.get(now), *limits)
 
 
 def run_once():
@@ -372,7 +258,7 @@ def run_once():
     if not tibber.slots():
         tibber._store(tibber._fetch())
     sf = devices.read_solarflow()
-    return plans(datetime.now().astimezone(), sf, soc_limits(sf))
+    return plan_now(datetime.now().astimezone(), sf, soc_limits(sf))
 
 
 def main():
@@ -394,21 +280,14 @@ def main():
                 if last_limits and limits != last_limits:
                     print(f"{now:%H:%M} SOC limits {last_limits[0]:g}-{last_limits[1]:g}% -> "
                           f"{limits[0]:g}-{limits[1]:g}%", flush=True)
-                plan, shadow, v1, v2 = plans(now, sf, limits)
+                plan = plan_now(now, sf, limits)
                 if plan:
                     write_plan(plan)
-                    if shadow:
-                        write_plan(shadow, SHADOW_FILE)
-                    elif os.path.exists(SHADOW_FILE):
-                        os.remove(SHADOW_FILE)
                     if cur != last_slot:
-                        log_decision(plan, sf)
-                        log_compare(v1, v2, plan["planner"], sf)
+                        log_plan(plan)
                     s0 = plan["slots"][0]
-                    sh = f" | shadow {shadow['planner']}: {shadow['slots'][0]['mode']} {shadow['slots'][0]['power_w']} W" if shadow else ""
-                    print(f"{now:%H:%M} SOC {sf['soc']}% price {s0['price']:.3f} -> {plan['planner']} {s0['mode']} "
-                          f"{s0['power_w']} W | horizon {len(plan['slots'])} slots, saving €{plan['grid_saving_eur']}{sh}",
-                          flush=True)
+                    print(f"{now:%H:%M} SOC {sf['soc']}% price {s0['price']:.3f} -> {s0['mode']} {s0['power_w']} W"
+                          f" | horizon {len(plan['slots'])} slots, saving €{plan['grid_saving_eur']}", flush=True)
                     last_slot, last_nslots, last_limits = cur, nslots, limits
             except Exception as e:
                 print(f"plan failed: {e}", flush=True)
@@ -420,10 +299,9 @@ def main():
 
 if __name__ == "__main__":
     if "--print" in sys.argv:
-        live, shadow, v1, v2 = run_once()
-        which = "v1" if "--v1" in sys.argv else "v2" if "--v2" in sys.argv else None
-        print_plan({"v1": v1, "v2": v2}.get(which) or live)
-        if not which and shadow:
-            print(f"(shadow {shadow['planner']}: hems-plan --{shadow['planner']})")
+        plan = run_once()
+        if not plan:
+            sys.exit("no plan: no prices known from now on")
+        print_plan(plan)
     else:
         main()

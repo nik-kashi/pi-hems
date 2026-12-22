@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""HEMS live state + status screen for the 3.5in SPI TFT (/dev/fb1, 480x320 RGB565 landscape panel).
+"""HEMS status screen for a 3.5in SPI TFT (/dev/fb1, 480x320 RGB565 landscape panel).
 
-Polls the P1 meter and SolarFlow every 2 s and publishes /run/hems/state.json
-(energy flow, weather, CPU/RAM/disk) for the web page. Without a TFT
-(/dev/fb1 missing, e.g. the HEMS Pi since 2026-12-12) it runs headless and
-only publishes the state; the screen is drawn again as soon as /dev/fb1 exists.
-Prices for the screen come from the planner's cache file (this process never
-queries Tibber, so there is one writer of /var/lib/hems/prices.json).
+Runs on any Pi on the home network that has the TFT (the screen was on the HEMS
+Pi until 2026-12-12; the plan is the spare Pi 3A+). It reads the HEMS web API
+(GET /api/state) every 2 s, so it needs no device access and no Tibber token.
+Needs python3-pil, python3-numpy and fonts-dejavu-core; see tft/hems-tft.service.
+
+  tft.py [--url http://hems.home]                draw on /dev/fb1 every 2 s
+  tft.py [--url http://hems.home] --out x.png    draw once into a PNG (screenshot)
 
 Drawn on a 320x480 portrait canvas, rotated 90 deg clockwise onto the panel.
 Dims automatically between sunset and sunrise.
@@ -16,31 +17,29 @@ Layout (design "A", see docs/screenshot.png):
   2x2 tiles   Solar | Grid / Battery | Home, with energy-flow arrows between them
   price       current price, today+tomorrow 15-min chart coloured by plan, legend
   plan        current mode, next change, expected saving
-  resources   CPU (+temp) / RAM / Disk bars
+  resources   the HEMS Pi's CPU (+temp) / RAM / Disk bars
 """
+import argparse
 import json
 import math
 import os
 import time
+import urllib.request
 from datetime import datetime, timedelta, timezone
 
-import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-import devices
-import tibber
-import weather
-from config import LAT, LON, PLAN_STALE_S
-
 # ---- settings -------------------------------------------------------------
+URL = os.environ.get("HEMS_URL", "http://hems.home")
+LAT, LON = 52.1, 5.1          # approximate, for sunrise/sunset only
 FBDEV = "/dev/fb1"
 DAY_LEVEL = 0.75              # brightness factor by day (0..1)
 NIGHT_LEVEL = 0.15            # brightness factor at night (0..1)
 REFRESH_S = 2
 ROTATE = Image.Transpose.ROTATE_270   # = 90 deg clockwise; use ROTATE_90 to flip
-STALE_S = 15
+STALE_S = 15                  # older live state counts as offline
+PLAN_STALE_S = 20 * 60        # older plan: not shown (the executor stops following it too)
 FLOW_MIN_W = 15               # flows below this are drawn as idle
-PLAN_FILE = "/run/hems/plan.json"
 # ---------------------------------------------------------------------------
 
 W, H = 320, 480
@@ -59,11 +58,11 @@ def font(size, bold=False):
 BG, TILE, FG, MUTED, LINE = (12, 16, 24), (26, 32, 46), (240, 240, 240), (140, 150, 170), (38, 45, 61)
 YELLOW, BLUE, GREEN, WHITE, PURPLE = (255, 200, 60), (90, 160, 255), (80, 210, 120), (223, 228, 238), (220, 120, 220)
 RED = (255, 120, 100)
-MODE_COL = {"CHARGE": (80, 210, 120), "DISCHARGE": (255, 150, 60), "BYPASS": (150, 160, 180),
-            "HOLD": (150, 160, 180), "SELF": (255, 150, 60), "SELL_SOLAR": (255, 200, 60), "EXPORT": (90, 160, 255)}
-CHART_COL = {"CHARGE": (64, 168, 96), "DISCHARGE": (204, 120, 48), "BYPASS": (120, 70, 125),
-             "HOLD": (120, 70, 125), "SELF": (204, 120, 48), "SELL_SOLAR": (210, 160, 40), "EXPORT": (60, 120, 200),
-             "past": (75, 50, 80), "now": (255, 235, 255)}
+MODE_COL = {"CHARGE": (80, 210, 120), "HOLD": (150, 160, 180), "SELF": (255, 150, 60),
+            "SELL_SOLAR": (255, 200, 60), "EXPORT": (90, 160, 255)}
+CHART_COL = {"CHARGE": (64, 168, 96), "HOLD": (120, 70, 125), "SELF": (204, 120, 48),
+             "SELL_SOLAR": (210, 160, 40), "EXPORT": (60, 120, 200), "past": (75, 50, 80), "now": (255, 235, 255)}
+MODE_NAME = {"CHARGE": "charge", "HOLD": "hold", "SELF": "self-use", "SELL_SOLAR": "sell solar", "EXPORT": "export"}
 
 # tile boxes (x, y) top-left, 116 x 92
 TW, TH = 116, 92
@@ -91,93 +90,41 @@ def is_night(now_utc: datetime) -> bool:
     return not (rise <= h <= sett)
 
 
-# ---- resources --------------------------------------------------------------
-RO_ROOT = "/media/root-ro"
-
-
-class Res:
-    """Tiny CPU / RAM / disk / temperature sampler."""
-    def __init__(self):
-        self.prev = self._cpu()
-
-    @staticmethod
-    def _cpu():
-        v = list(map(int, open("/proc/stat").readline().split()[1:]))
-        return v[3] + v[4], sum(v)
-
-    def sample(self):
-        idle, total = self._cpu()
-        pi, pt = self.prev
-        self.prev = (idle, total)
-        cpu = 100 * (1 - (idle - pi) / max(1, total - pt))
-        mem = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo")}
-        ram = 100 * (mem["MemTotal"] - mem["MemAvailable"]) / mem["MemTotal"]
-        # read-only SD card (hems-overlay-init): "/" is the RAM layer, the card is at RO_ROOT
-        ro = os.path.ismount(RO_ROOT)
-        st = os.statvfs(RO_ROOT if ro else "/")
-        disk = 100 * (1 - st.f_bavail / st.f_blocks)
-        temp = int(open("/sys/class/thermal/thermal_zone0/temp").read()) / 1000
-        out = {"cpu": cpu, "ram": ram, "disk": disk, "temp": temp, "cores": os.cpu_count(),
-               "ram_gb": mem["MemTotal"] * 1024 / 1e9, "disk_gb": st.f_blocks * st.f_frsize / 1e9}
-        if ro:
-            ov = os.statvfs("/")
-            out["ram_layer"] = 100 * (1 - ov.f_bavail / ov.f_blocks)
-        return out
-
-
 # ---- data -------------------------------------------------------------------
-_last = {"p1": None, "sf": None}
-
-
-def poll():
-    for key, fn in (("p1", devices.read_p1), ("sf", devices.read_solarflow)):
-        try:
-            _last[key] = fn()
-        except Exception:
-            pass
-    return _last
-
-
-def _fresh(x):
-    return x is not None and time.time() - x["ts"] < STALE_S
-
-
-def flows(p1, sf):
-    """Energy flows in W between the four tiles (all >= 0)."""
-    f = dict.fromkeys(["solar_grid", "solar_battery", "solar_home",
-                       "grid_battery", "grid_home", "battery_home", "battery_grid"], 0)
-    if not sf:
-        return f, None
-    solar, ac_in, ac_out = sf["solar_w"], sf["grid_to_bat_w"], sf["to_home_w"]
-    solar_out = min(solar, ac_out)                 # solar sent out on the AC side
-    f["solar_battery"] = max(0, solar - solar_out)
-    bat_out = max(0, ac_out - solar_out)           # battery sent out on the AC side
-    f["battery_home"] = bat_out
-    f["grid_battery"] = ac_in
-    home = None
-    if p1:
-        g = p1["grid_w"]
-        home = max(0, g + ac_out - ac_in)
-        if g >= 0:
-            f["grid_home"] = max(0, g - ac_in)
-            f["solar_home"] = solar_out
-        else:                                      # exporting
-            f["solar_grid"] = min(solar_out, -g)
-            f["solar_home"] = max(0, solar_out - f["solar_grid"])
-            f["battery_grid"] = min(bat_out, -g - f["solar_grid"])   # rest of the export
-            f["battery_home"] = bat_out - f["battery_grid"]
-    return f, home
-
-
-def load_plan():
+def fetch(url):
+    """GET /api/state, or None when the HEMS cannot be reached."""
     try:
-        with open(PLAN_FILE) as fh:
-            p = json.load(fh)
-        if time.time() - datetime.fromisoformat(p["created"]).timestamp() > PLAN_STALE_S:
-            return None
-        return p
-    except Exception:
+        with urllib.request.urlopen(url.rstrip("/") + "/api/state", timeout=3) as r:
+            return json.load(r)
+    except (OSError, ValueError):
         return None
+
+
+def live(data):
+    """The live state if it is fresh (by the HEMS clock), else None."""
+    st = (data or {}).get("state")
+    if st and data["server_time"] - st["ts"] < STALE_S:
+        return st
+    return None
+
+
+def prices(data):
+    """[(start, price, level)] for today and tomorrow."""
+    return [(datetime.fromisoformat(x["start"]), x["price"], x["level"]) for x in (data or {}).get("prices") or []]
+
+
+def current_price(data, now):
+    for t, p, level in prices(data):
+        if t <= now < t + timedelta(minutes=15):
+            return p, level
+    return None
+
+
+def plan_of(data):
+    p = (data or {}).get("plan")
+    if p and data["server_time"] - datetime.fromisoformat(p["created"]).timestamp() <= PLAN_STALE_S:
+        return p
+    return None
 
 
 # ---- drawing helpers --------------------------------------------------------
@@ -282,16 +229,16 @@ def weather_icon(d, x, y, kind, day):
 
 
 # ---- sections ---------------------------------------------------------------
-def header(d, now):
+def header(d, now, st):
     d.text((12, 8), "HEMS", font=font(20, True), fill=FG)
     d.text((W / 2, 12), now.strftime("%a %H:%M"), font=font(14), fill=MUTED, anchor="ma")
-    w = weather.current()
+    w = (st or {}).get("weather")
     if w:
         t = f"{w['temp_c']:.0f}°C"
         f = font(15, True)
         tx = W - 12 - text_w(d, t, f)
         d.text((tx, 11), t, font=f, fill=FG)
-        weather_icon(d, tx - 27, 5, weather.kind(w["code"]), w["is_day"])
+        weather_icon(d, tx - 27, 5, w.get("kind", "cloudy"), w["is_day"])
 
 
 def tile(d, key, label, icon, col, value, unit, sub, ok, sub_col=MUTED):
@@ -368,11 +315,13 @@ def stacked_tile(d, key, label, icon, col, total, tag, parts, part_col, part_txt
         d.text((tx + wn, y + 80), val, font=f, fill=YELLOW if neg else (FG if name else part_txt[k]), anchor="ls")
 
 
-def energy_section(d, v):
-    p1, sf = v.get("p1"), v.get("sf")
-    p1_ok, sf_ok = _fresh(p1), _fresh(sf)
-    f, home = flows(p1 if p1_ok else None, sf if sf_ok else None)
-    on = {k: w >= FLOW_MIN_W for k, w in f.items()}
+def energy_section(d, st):
+    st = st or {}
+    p1, sf = st.get("p1"), st.get("sf")
+    p1_ok, sf_ok = p1 is not None, sf is not None
+    f, home = st.get("flows") or {}, st.get("home_w")
+    on = {k: f.get(k, 0) >= FLOW_MIN_W for k in ("solar_grid", "solar_battery", "solar_home", "grid_battery",
+                                                  "grid_home", "battery_home", "battery_grid")}
 
     # arrows first (tiles are drawn on top of their ends)
     arrow(d, 132, 90, 188, 90, YELLOW, on["solar_grid"])
@@ -428,13 +377,12 @@ def energy_section(d, v):
         pill(d, 160, 167 if both else 158, f"{f['solar_home']} W", YELLOW)
 
 
-def price_chart(d, x, y, h):
+def price_chart(d, x, y, h, data, now):
     """15-minute prices for today, plus tomorrow once published.
     Today only: 2 px per slot. Today + tomorrow: 1 px per slot with a 2 px
     gap at midnight. Past slots dark, current slot white, future slots coloured by plan."""
-    now = datetime.now().astimezone()
     days = [now.date(), now.date() + timedelta(days=1)]
-    slots = [(t, p) for t, p, _ in tibber.slots() if t.date() in days]
+    slots = [(t, p) for t, p, _ in prices(data) if t.date() in days]
     if not slots:
         return
     two_days = any(t.date() == days[1] for t, _ in slots)
@@ -442,7 +390,7 @@ def price_chart(d, x, y, h):
     vals = [p for _, p in slots]
     lo, hi = min(vals), max(vals)
     span = max(hi - lo, 1e-6)
-    plan_modes = {sl["start"]: sl["mode"] for sl in (load_plan() or {}).get("slots", [])}
+    plan_modes = {datetime.fromisoformat(sl["start"]): sl["mode"] for sl in (plan_of(data) or {}).get("slots", [])}
     for t, p in slots:
         day = (t.date() - days[0]).days
         i = day * 96 + t.hour * 4 + t.minute // 15
@@ -454,12 +402,12 @@ def price_chart(d, x, y, h):
         elif end <= now:
             col = CHART_COL["past"]
         else:
-            col = CHART_COL.get(plan_modes.get(t.isoformat()), CHART_COL["BYPASS"])
+            col = CHART_COL.get(plan_modes.get(t), CHART_COL["HOLD"])
         d.rectangle((x0, round(y + h - bh), x0 + px - 1, y + h), fill=col)
 
 
-def price_section(d, y):
-    cur = tibber.current()
+def price_section(d, y, data, now):
+    cur = current_price(data, now)
     ok = cur is not None
     d.rounded_rectangle((12, y, W - 12, y + 76), 12, fill=TILE, outline=PURPLE if ok else (70, 76, 90), width=2)
     label = "Price ¢/kWh"
@@ -472,39 +420,40 @@ def price_section(d, y):
     d.text((24 + text_w(d, label, font(13)) + 6, y + 10), "· " + level.replace("_", " ").lower(),
            font=font(11), fill=MUTED)
     d.text((W - 24, y + 50), f"{price * 100:.0f}", font=font(32, True), fill=FG, anchor="rs")
-    price_chart(d, 24, y + 28, 22)
+    price_chart(d, 24, y + 28, 22, data, now)
     # legend
     lx, ly = 24, y + 66
-    for name, col in (("charge", CHART_COL["CHARGE"]), ("discharge", CHART_COL["DISCHARGE"]),
-                      ("bypass", CHART_COL["BYPASS"]), ("now", CHART_COL["now"])):
+    for name, col in (("charge", CHART_COL["CHARGE"]), ("self-use", CHART_COL["SELF"]),
+                      ("export", CHART_COL["EXPORT"]), ("hold", CHART_COL["HOLD"]), ("now", CHART_COL["now"])):
         d.rectangle((lx, ly - 7, lx + 6, ly - 1), fill=col)
         d.text((lx + 10, ly), name, font=font(10), fill=MUTED, anchor="ls")
         lx += 10 + text_w(d, name, font(10)) + 9
 
 
-def plan_section(d, y):
-    p = load_plan()
+def plan_section(d, y, data, now):
+    p = plan_of(data)
     if not p:
         d.rounded_rectangle((12, y, W - 12, y + 42), 10, fill=TILE)
         d.text((24, y + 13), "Plan: not available", font=font(14), fill=MUTED)
         return
     s0 = p["slots"][0]
-    col = MODE_COL.get(s0["mode"], MODE_COL["BYPASS"])
+    col = MODE_COL.get(s0["mode"], MODE_COL["HOLD"])
     d.rounded_rectangle((12, y, W - 12, y + 42), 10, fill=TILE, outline=col, width=2)
-    d.text((24, y + 5), s0["mode"] + (f" {s0['power_w']} W" if s0["power_w"] else ""), font=font(14), fill=col)
-    if p.get("shadow"):
-        d.text((W - 24, y + 7), "shadow", font=font(11), fill=MUTED, anchor="ra")
+    d.text((24, y + 5), MODE_NAME.get(s0["mode"], s0["mode"]).upper() + (f" {s0['power_w']} W" if s0["power_w"] else ""),
+           font=font(14), fill=col)
     nxt = next((sl for sl in p["slots"][1:] if sl["mode"] != s0["mode"]), None)
     line = f"€{p['grid_saving_eur'] - p['wear_eur']:.2f} net"
     if nxt:
         t = datetime.fromisoformat(nxt["start"])
-        day = "" if t.date() == datetime.now().date() else t.strftime("%a ")
-        line = f"next {nxt['mode'].lower()} {day}{t:%H:%M}  ·  " + line
+        day = "" if t.date() == now.date() else t.strftime("%a ")
+        line = f"next {MODE_NAME.get(nxt['mode'], nxt['mode'])} {day}{t:%H:%M}  ·  " + line
     d.text((24, y + 24), line, font=font(11), fill=MUTED)
 
 
 def resource_section(d, res, y):
     d.line((12, y, W - 12, y), fill=(40, 46, 60))
+    if not res:
+        return
     cw, gap, f = 88, 16, font(11)
     def gb(v):
         return f"{v:.0f} GB" if v >= 9.95 or round(v, 1) == round(v) else f"{v:.1f} GB"
@@ -526,18 +475,22 @@ def resource_section(d, res, y):
         d.text((x + cw, y + 51), total, font=font(9), fill=MUTED, anchor="ra")
 
 
-def render(values, res, now):
+def render(data, now):
+    st = live(data)
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
-    header(d, now)
-    energy_section(d, values)
-    price_section(d, 280)
-    plan_section(d, 362)
-    resource_section(d, res, 414)
+    header(d, now, st)
+    energy_section(d, st)
+    price_section(d, 280, data, now)
+    plan_section(d, 362, data, now)
+    resource_section(d, (st or {}).get("res"), 414)
+    if data is None:
+        d.text((W / 2, 30), "HEMS not reachable", font=font(10), fill=RED, anchor="ma")
     return img
 
 
 def to_fb(img, level):
+    import numpy as np                     # only for the panel (not for --out)
     img = img.transpose(ROTATE)
     a = (np.asarray(img, dtype=np.float32) * level).astype(np.uint16)
     rgb565 = ((a[..., 0] >> 3) << 11) | ((a[..., 1] >> 2) << 5) | (a[..., 2] >> 3)
@@ -545,45 +498,23 @@ def to_fb(img, level):
         fb.write(rgb565.astype("<u2").tobytes())
 
 
-STATE_FILE = "/run/hems/state.json"
-
-
-def publish_state(values, res):
-    """Snapshot for the web page (RAM only)."""
-    p1, sf = values.get("p1"), values.get("sf")
-    p1_ok, sf_ok = _fresh(p1), _fresh(sf)
-    f, home = flows(p1 if p1_ok else None, sf if sf_ok else None)
-    state = {"ts": time.time(), "p1": p1 if p1_ok else None, "sf": sf if sf_ok else None,
-             "flows": f, "home_w": home, "res": res, "weather": weather.current()}
-    if state["weather"]:
-        state["weather"] = dict(state["weather"], kind=weather.kind(state["weather"]["code"]))
-    try:
-        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
-        tmp = STATE_FILE + ".tmp"
-        with open(tmp, "w") as fh:
-            json.dump(state, fh)
-        os.replace(tmp, STATE_FILE)
-    except OSError:
-        pass
-
-
 def main():
-    weather.start()
-    r = Res()
-    time.sleep(0.5)
+    ap = argparse.ArgumentParser(description="HEMS status screen for a 3.5in SPI TFT")
+    ap.add_argument("--url", default=URL, help=f"HEMS web page (default {URL}, or env HEMS_URL)")
+    ap.add_argument("--out", help="draw once into this PNG file instead of the panel")
+    a = ap.parse_args()
+    if a.out:
+        render(fetch(a.url), datetime.now().astimezone()).save(a.out)
+        return
     while True:
         now = datetime.now().astimezone()
         level = NIGHT_LEVEL if is_night(now.astimezone(timezone.utc)) else DAY_LEVEL
         if os.environ.get("HEMS_FORCE_LEVEL"):
             level = float(os.environ["HEMS_FORCE_LEVEL"])
-        values, res = poll(), r.sample()
-        publish_state(values, res)
-        if os.path.exists(FBDEV):
-            try:
-                tibber.follow_cache()
-                to_fb(render(values, res, now), level)
-            except OSError:
-                pass
+        try:
+            to_fb(render(fetch(a.url), now), level)
+        except OSError as e:
+            print(f"draw failed: {e}", flush=True)
         time.sleep(REFRESH_S)
 
 

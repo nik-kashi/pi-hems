@@ -14,12 +14,18 @@ fi
 
 mount -o remount,rw "$RO"
 # rsync replaces files, and the overlay can still hold the old (deleted) inodes:
-# the ro remount then fails with "busy" until the inode cache is dropped.
+# the ro remount then fails with "busy" until the inode cache is dropped. Right
+# after services were restarted that can take a moment (deploy 2026-12-22: the
+# first try after the drop failed, a second one later worked), so try a few times.
 back_ro() {
   sync
   mount -o remount,ro "$RO" 2>/dev/null && return
-  echo 2 > /proc/sys/vm/drop_caches
-  mount -o remount,ro "$RO" || echo "WARNING: SD card still read-write - run: sync; echo 2 > /proc/sys/vm/drop_caches; mount -o remount,ro $RO" >&2
+  for i in 1 2 3 4 5; do
+    echo 2 > /proc/sys/vm/drop_caches
+    mount -o remount,ro "$RO" 2>/dev/null && return
+    sleep 1; sync
+  done
+  echo "WARNING: SD card still read-write - run: sync; echo 2 > /proc/sys/vm/drop_caches; mount -o remount,ro $RO" >&2
 }
 trap back_ro EXIT
 for p in "$@"; do

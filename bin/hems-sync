@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keeps /var/lib/hems (energy log, decisions, prices, EV settings) on the USB
+# Keeps /var/lib/hems (energy log, plan log, prices, EV settings) on the USB
 # stick HEMS-BACKUP, because with a read-only SD card (hems-ro) it lives in RAM.
 #
 #   hems-sync restore   at boot, before the HEMS services (hems-data.service)

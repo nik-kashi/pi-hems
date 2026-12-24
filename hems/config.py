@@ -38,12 +38,11 @@ WEAR_EUR_PER_KWH = 0.02
 
 # Net metering (saldering) ends on this date. Before it, an exported kWh is
 # netted against an imported one at the same all-in price (we import far more
-# than we export over the year), so the planner values exports at the all-in
-# price; from this date on at the spot price. None = no net metering.
-# The real end is 2027-01-01. From 2026-12-24 the HEMS already plans as after
-# saldering: the user's one-week test, which runs into the real end, so it needs
-# no switching back. The web page's profit counts exports at spot from then too.
-SALDERING_UNTIL = "2026-12-24"
+# than we export over the year). Only the web page's profit history uses this:
+# exports before the date at the all-in price, after it at EXPORT_PRICE. The
+# planner values exports at the spot price (since 2026-12-24, a week early).
+# None = no net metering.
+SALDERING_UNTIL = "2027-01-01"
 
 # Value of exported energy (battery or solar) in the web page's profit, for
 # slots after saldering ends (before it: the all-in price).
@@ -61,7 +60,7 @@ HOUSE_LOAD_W = 900
 # Self-consumption plan (planner v2, live since 2026-12-22; v1 was retired the
 # same day): grid charging, solar and battery use against a house load and a
 # solar forecast, with the import price (all-in) and the export price per slot
-# (all-in while saldering lasts, then Tibber's spot price = the 'energy' part).
+# (Tibber's spot price = the 'energy' part).
 LOAD_FC_DAYS = 7             # house load forecast: mean of the same slot over this many days
 SOLAR_FC_DAYS = 3            # solar forecast (until the weather-based one): mean of the last days
 AWAY_DAY_FRACTION = 0.4      # days below this share of a typical day (75th percentile) count as away

@@ -3,9 +3,10 @@
 
 Every slot (15 min) a linear program over all slots with known Tibber prices
 (see make_plan) plans grid charging, solar and battery use against a house
-load and solar forecast (forecast.py), with the all-in import price and a
-per-slot export price: the all-in price while saldering lasts (config
-SALDERING_UNTIL), then the spot price (Tibber's 'energy' part). The first slot
+load and solar forecast (forecast.py), with the all-in import price and the
+spot price as the export price (Tibber's 'energy' part: what Tibber pays once
+saldering has ended; the planner has used it since 2026-12-24, a week before
+the end, and the saldering valuation was removed that day). The first slot
 becomes one mode, CHARGE / HOLD / SELF / SELL_SOLAR / EXPORT, which
 executor.py turns into SolarFlow commands.
 
@@ -43,21 +44,10 @@ import tibber
 PLAN_FILE = "/run/hems/plan.json"
 DATA_DIR = "/var/lib/hems"
 H = C.SLOT_MIN / 60  # hours per slot
-TIE_EUR = 0.001      # EUR/kWh: with saldering, house use and export are worth the same
 
 
 def slot_start(t):
     return t.replace(minute=t.minute - t.minute % C.SLOT_MIN, second=0, microsecond=0)
-
-
-SALDERING_END = (datetime.fromisoformat(C.SALDERING_UNTIL).date()
-                 if getattr(C, "SALDERING_UNTIL", None) else None)
-
-
-def export_allowed(start):
-    """True if net metering applies to a slot starting at `start`: an export is
-    then worth the all-in price, otherwise the spot price (it may export either way)."""
-    return SALDERING_END is not None and start.date() < SALDERING_END
 
 
 def soc_limits(sf):
@@ -81,8 +71,8 @@ def make_plan(now, soc_pct, slots, spot, fc, min_soc=C.MIN_SOC, max_soc=C.MAX_SO
       eta_pv*sh + dh <= load forecast     (self-use never exports through the house path)
       sb + sh + sx   <= solar forecast    (the rest is curtailed)
       eta_pv*(sh+sx) + dh + dx <= DISCHARGE_MAX,  g <= CHARGE_MAX
-    p = all-in import price, x = export price: the all-in price while saldering
-    lasts, then the spot ('energy') price. The first slot becomes one mode:
+    p = all-in import price, x = export price = spot ('energy') price, 0 where
+    unknown. The first slot becomes one mode:
     CHARGE (g), EXPORT (dx), SELL_SOLAR (sx), SELF (dh) or HOLD.
     """
     cur = slot_start(now)
@@ -91,9 +81,7 @@ def make_plan(now, soc_pct, slots, spot, fc, min_soc=C.MIN_SOC, max_soc=C.MAX_SO
     if n == 0:
         return None
     p = np.array([s[1] for s in slots])
-    export = np.array([export_allowed(s[0]) for s in slots])
-    x = np.array([p[i] if export[i] else (spot.get(s[0]) if spot.get(s[0]) is not None else 0.0)
-                  for i, s in enumerate(slots)])
+    x = np.array([spot.get(s[0]) if spot.get(s[0]) is not None else 0.0 for s in slots])
     idx = [forecast.slot_index(s[0]) for s in slots]
 
     cap = C.CAPACITY_KWH
@@ -118,9 +106,9 @@ def make_plan(now, soc_pct, slots, spot, fc, min_soc=C.MIN_SOC, max_soc=C.MAX_SO
     c = np.zeros(N)
     c[G * n:(G + 1) * n] = p
     c[SH * n:(SH + 1) * n] = -p * eta_pv
-    c[SX * n:(SX + 1) * n] = -x * eta_pv + TIE_EUR       # tie-break: use in the house before exporting
+    c[SX * n:(SX + 1) * n] = -x * eta_pv
     c[DH * n:(DH + 1) * n] = -p + wear
-    c[DX * n:(DX + 1) * n] = -x + wear + TIE_EUR
+    c[DX * n:(DX + 1) * n] = -x + wear
     c[col(SOC, n - 1)] = -v_end
     lb, ub = np.zeros(N), np.full(N, np.inf)
     ub[G * n:(G + 1) * n] = ch_max
@@ -173,7 +161,7 @@ def make_plan(now, soc_pct, slots, spot, fc, min_soc=C.MIN_SOC, max_soc=C.MAX_SO
         else:
             mode, power = "HOLD", 0
         out.append({"start": start.isoformat(), "price": price, "export_price": round(float(x[i]), 4),
-                    "level": level, "mode": mode, "power_w": round(power), "export": bool(export[i]),
+                    "level": level, "mode": mode, "power_w": round(power),
                     "load_w": round(fc["load_w"][idx[i]]), "solar_w": round(fc["solar_w"][idx[i]]),
                     "flows_w": {k: round(w(v[k])) for k in ("g", "sb", "sh", "sx", "dh", "dx")},
                     "soc_end": round(100 * v["soc"][i] / cap, 1)})

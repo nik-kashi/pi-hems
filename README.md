@@ -40,8 +40,8 @@ whether commands are actually sent.
 Every 15 minutes `planner.py` plans the battery over all slots with known
 prices (planner v2, live since 2026-12-22; v1, a price-arbitrage plan with a
 flat house load, was retired that day). It is built for the end of saldering
-(2027-01-01): Tibber then pays only the spot price (the `energy` part of the
-price) for exports, while an imported kWh costs 1.21 x spot + EUR 0.1357. So a
+(2027-01-01; the planner works as after it since 2026-12-24): Tibber then pays
+only the spot price (the `energy` part of the price) for exports, while an imported kWh costs 1.21 x spot + EUR 0.1357. So a
 kWh used in the house is worth 16-18 ct more than one exported. The planner
 plans six flows per slot against a **house load forecast** and a **solar
 forecast** (`forecast.py`):
@@ -54,8 +54,8 @@ eta_pv (sh + sx) + dh + dx <= 1.6 kW     g <= 2 kW (fuse guard)
 ```
 
 g grid -> battery, sb/sh/sx solar -> battery/house/grid, dh/dx battery ->
-house/grid; p = all-in import price; x = export price per slot (the all-in price
-while saldering lasts, then spot). The first slot becomes a mode:
+house/grid; p = all-in import price; x = export price per slot (spot). The
+first slot becomes a mode:
 
 | Mode | SolarFlow (executor) |
 |---|---|
@@ -148,7 +148,7 @@ simulation are in `tools/sim/season_sim.py`.
 - [x] Confirmed on the device (2026-12-22, `tools/solartest.py`): in acMode 2, solar above outputLimit charges the battery and the battery does not discharge (HOLD, SELL_SOLAR)
 - [x] Battery full: the solar surplus is exported instead of curtailed (2026-12-22)
 - [x] HOLD follows the solar by the battery's own power: all solar to the house, the battery idle, from 15 W of sun (2026-12-24)
-- [ ] Plans as after saldering (exports at spot) from 2026-12-24: a one-week test before the real end on 2027-01-01
+- [x] Plans as after saldering (exports at spot) since 2026-12-24, a week before the real end (2027-01-01); the saldering valuation was removed from the planner that day (the web page's profit history keeps it for exports before 2027)
 
 ## Read-only SD card
 

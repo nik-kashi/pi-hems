@@ -5,11 +5,12 @@ Modes -> device properties (always with smartMode=1, so nothing is written
 to the device's flash). The output modes follow the house load from the P1
 meter:
   CHARGE     acMode=1 (AC input), inputLimit=planned W, outputLimit=0
-  HOLD       battery idle. With sun: acMode=2, outputLimit = min(solar, house),
-             so solar feeds the house and only the surplus charges the battery.
-             Without sun: acMode=1, both limits 0.
+  HOLD       battery idle. With sun: acMode=2, the output follows the solar
+             up to the house load (see Solar following), so all solar goes to
+             the house and only a surplus above the house load charges the
+             battery. Without sun: acMode=1, both limits 0.
   SELF       zero-export load follower up to DISCHARGE_MAX_W (battery + solar)
-  SELL_SOLAR outputLimit = min(solar, house + planned export): solar goes to
+  SELL_SOLAR as HOLD, up to the house load + the planned export: solar goes to
              the house and the grid, the battery does not discharge
   EXPORT     outputLimit = min(DISCHARGE_MAX_W, house + planned export)
   BYPASS     no valid plan, or stopping: acMode=1, both limits 0 (solar still
@@ -23,13 +24,28 @@ delay) before correcting again; changes smaller than DEADBAND_W are skipped.
 A new plan mode applies its target at once, starting from the output that is
 commanded now (no dip to 0 W between two output modes).
 
-Battery full (SOC at the device's socSet) in HOLD, SELL_SOLAR and SELF: the
-device cannot store more solar and curtails it, so its solar reading only
-shows what is used, not what the panels could give. The output then goes up
-in FULL_STEP_W steps while the battery does not discharge, and down by what
-the battery gives as soon as it does; the next step up waits FULL_RETRY_S.
-So the surplus is exported (up to DISCHARGE_MAX_W) when the export price is
-above 0; otherwise solar only covers the house.
+Solar following (HOLD and SELL_SOLAR with sun, SELF with a full battery): the
+output should be what the panels give, so that the battery neither charges nor
+discharges. The solar reading cannot show that: whenever the battery takes
+nothing (full, or for some seconds after each change of the output, seen on
+2026-12-24) the device holds the panels back to the output, and the reading is
+just the output. Steering by it (90 % of the reading until 2026-12-24) made the
+output slide down while the battery kept starting and stopping to charge. So
+the battery's own power steers the output:
+  battery gives power  -> the output is above the solar: down by that much
+  battery takes power  -> below the solar: up by that much, up to the mode's
+                          cap (above it the battery stores the surplus)
+  neither              -> the panels may give more: try SOLAR_STEP_W up. A try
+                          the panels covered doubles the next step (up to
+                          SOLAR_STEP_MAX_W); one the battery had to fill in
+                          doubles the wait before the next (SOLAR_TRY_S up to
+                          SOLAR_TRY_MAX_S)
+A full battery (SOC at the device's socSet) cannot store a surplus: HOLD and
+SELL_SOLAR then export it (up to DISCHARGE_MAX_W) when the export price is
+above 0, and SELF does the same above the house load. HOLD feeds solar from
+SOLAR_ON_W until below SOLAR_OFF_W, switching at most every SOLAR_SWITCH_S. A
+full battery takes no solar in acMode 1, so its reading stays 0: feeding then
+also starts when the plan forecasts SOLAR_ON_W of solar for the slot.
 
 The device shows each command in its report about 2 s later. If it shows other
 values for acMode / inputLimit / outputLimit than were sent RESEND_S or more
@@ -68,21 +84,22 @@ def log(msg):
 
 
 def current_slot():
-    """(mode, planned_w, reason, export_price) for now; BYPASS if no valid plan."""
+    """(mode, planned_w, reason, export_price, solar forecast W) for now;
+    BYPASS if no valid plan."""
     try:
         with open(PLAN_FILE) as f:
             plan = json.load(f)
     except Exception:
-        return "BYPASS", 0, "no plan", None
+        return "BYPASS", 0, "no plan", None, 0
     created = datetime.fromisoformat(plan["created"])
     if time.time() - created.timestamp() > C.PLAN_STALE_S:
-        return "BYPASS", 0, "plan stale", None
+        return "BYPASS", 0, "plan stale", None, 0
     now = datetime.now().astimezone()
     for s in plan["slots"]:
         start = datetime.fromisoformat(s["start"])
         if start.timestamp() <= now.timestamp() < start.timestamp() + C.SLOT_MIN * 60:
-            return s["mode"], s["power_w"], "plan", s.get("export_price")
-    return "BYPASS", 0, "slot not in plan", None
+            return s["mode"], s["power_w"], "plan", s.get("export_price"), s.get("solar_w", 0)
+    return "BYPASS", 0, "slot not in plan", None, 0
 
 
 def battery_full(p):
@@ -102,8 +119,12 @@ class Executor:
         self.last_write = 0.0
         self.mode = None
         self.out_cmd = 0          # our own running output setpoint
-        self.solar_feed = False   # HOLD: solar high enough to feed the house (hysteresis)
-        self.full_wait = 0.0      # battery full: no step up before this time
+        self.solar_feed = False   # HOLD: feeding solar to the house ...
+        self.feed_switched = 0.0  # ... switched on or off at this time
+        self.try_at = 0.0         # solar following: no try up before this time
+        self.try_wait = C.SOLAR_TRY_S
+        self.try_step = C.SOLAR_STEP_W
+        self.tried = False        # the last change of the output was a try up
         self.differ_n = 0         # steps in a row in which the device showed other values
         self.resend_wait = C.RESEND_S
         self.guard = ChargeGuard()
@@ -151,7 +172,7 @@ class Executor:
         self.guard.observe(time.time(), p1["phases_w"][C.BATTERY_PHASE] if p1 else None,
                            p1["msg"] if p1 else None, p["gridInputPower"], devices.ac_out(p))
 
-        mode, planned_w, why, x = current_slot()
+        mode, planned_w, why, x, solar_fc = current_slot()
         if mode != self.mode:
             log(f"mode {self.mode} -> {mode} ({why}, planned {planned_w} W, SOC {p['electricLevel']}%"
                 + (f", export price {x:.3f}" if x is not None else "") + ")")
@@ -160,29 +181,22 @@ class Executor:
             # from the output commanded now (no dip to 0 W between output modes)
             self.out_cmd = int(self.sent.get("outputLimit", 0)) if self.sent.get("acMode") == 2 else 0
             self.last_write = 0.0
-            self.full_wait = 0.0
+            self.try_at, self.try_wait, self.try_step, self.tried = 0.0, C.SOLAR_TRY_S, C.SOLAR_STEP_W, False
 
         # never export when the export price is not positive
         export_ok = x is not None and x > 0
         if x is not None and x <= 0:
             mode = {"SELL_SOLAR": "HOLD", "EXPORT": "SELF"}.get(mode, mode)
         solar = p["solarInputPower"]
-        solar_ac = solar * C.SOLAR_AC_FRAC
         out_now = devices.ac_out(p)
         house = p1["grid_w"] + out_now if p1_ok else None   # house load, lag-independent
         full = battery_full(p)
+        bat = f"battery {p['outputPackPower'] - p['packInputPower']:+d} W"     # + = charging
 
         if mode == "HOLD":
-            if solar >= C.HOLD_SOLAR_ON_W:
-                self.solar_feed = True
-            elif solar < C.HOLD_SOLAR_OFF_W:
-                self.solar_feed = False
-            if self.solar_feed and house is not None and full:
-                self.surplus(p, 0, C.DISCHARGE_MAX_W if export_ok else house - C.TARGET_GRID_W,
-                             f"hold, battery full: solar {solar} W out, house {house} W")
-            elif self.solar_feed and house is not None:
-                self.follow(max(0, min(solar_ac, house - C.TARGET_GRID_W, C.DISCHARGE_MAX_W)),
-                            f"hold: solar {solar} W to the house ({house} W)")
+            if self.sun(solar, full, solar_fc) and house is not None:
+                self.solar_follow(p, 0, C.DISCHARGE_MAX_W if full and export_ok else house - C.TARGET_GRID_W,
+                                  f"hold{', battery full' if full else ''}: solar {solar} W, {bat}, house {house} W")
             else:
                 self.out_cmd = 0
                 self.send({"acMode": 1, "inputLimit": 0, "outputLimit": 0},
@@ -195,18 +209,16 @@ class Executor:
             else:
                 need = max(0, min(C.DISCHARGE_MAX_W, house - C.TARGET_GRID_W))
                 if full and export_ok:
-                    self.surplus(p, need, C.DISCHARGE_MAX_W,
-                                 f"self-use, battery full: house {house} W, solar {solar} W")
+                    self.solar_follow(p, need, C.DISCHARGE_MAX_W,
+                                      f"self-use, battery full: house {house} W, solar {solar} W, {bat}")
                 else:
                     self.follow(need, f"self-use: grid {p1['grid_w']} W, out {out_now} W")
 
         elif mode == "SELL_SOLAR":
-            if full:
-                self.surplus(p, 0, C.DISCHARGE_MAX_W, f"sell solar, battery full: solar {solar} W out")
-            else:
-                want = planned_w if house is None else house + planned_w
-                self.follow(max(0, min(solar_ac, want, C.DISCHARGE_MAX_W)),
-                            f"sell solar: {solar} W, planned export {planned_w} W")
+            want = planned_w if house is None else house + planned_w
+            self.solar_follow(p, 0, C.DISCHARGE_MAX_W if full else min(C.DISCHARGE_MAX_W, want),
+                              f"sell solar{', battery full' if full else ''}: solar {solar} W, {bat}, "
+                              f"planned export {planned_w} W")
 
         elif mode == "EXPORT":
             want = planned_w if house is None else house + planned_w
@@ -244,20 +256,55 @@ class Executor:
             self.out_cmd = int(target)
         self.send({"acMode": 2, "inputLimit": 0, "outputLimit": self.out_cmd}, why)
 
-    def surplus(self, p, need, cap, why):
-        """Battery full: the device curtails the solar it cannot store, so the
-        solar reading does not show what is left. From `need` (what the mode
-        itself sends out) step the output up towards `cap` while the battery does
-        not discharge, and down by what it gives as soon as it does."""
+    def sun(self, solar, full, solar_fc):
+        """HOLD: feed solar to the house? From SOLAR_ON_W until below SOLAR_OFF_W,
+        switching at most every SOLAR_SWITCH_S (no on/off at dawn and dusk). A full
+        battery takes no solar in acMode 1, so the reading stays 0: then the
+        slot's solar forecast decides when to start."""
         now = time.time()
-        given = p["packInputPower"]
-        target = self.out_cmd
-        if given > C.FULL_DISCHARGE_W and self.out_cmd > need:    # above the solar: the battery fills in
-            target = self.out_cmd - given - C.FULL_MARGIN_W
-            self.full_wait = now + C.FULL_RETRY_S
-        elif given <= C.FULL_DISCHARGE_W and now >= self.full_wait:
-            target = self.out_cmd + C.FULL_STEP_W
-        self.follow(max(0, min(cap, max(need, target))), why)
+        if now - self.feed_switched >= C.SOLAR_SWITCH_S:
+            if self.solar_feed and solar < C.SOLAR_OFF_W:
+                self.solar_feed, self.feed_switched = False, now
+            elif not self.solar_feed and (solar >= C.SOLAR_ON_W or (full and (solar_fc or 0) >= C.SOLAR_ON_W)):
+                self.solar_feed, self.feed_switched = True, now
+        return self.solar_feed
+
+    def solar_follow(self, p, need, cap, why):
+        """acMode 2 with the output at what the panels give, the battery idle (see
+        Solar following in the module doc). need: the least the mode sends out
+        (SELF: the house load); cap: the most (above it the battery stores)."""
+        now = time.time()
+        if now - self.last_write < C.WRITE_MIN_INTERVAL_S:       # the last change has not settled
+            self.follow(self.out_cmd, why)
+            return
+        given, taken = p["packInputPower"], p["outputPackPower"]
+        out_now = devices.ac_out(p)
+        tried, self.tried = self.tried, False
+        target, trying = self.out_cmd, False
+        if p["acMode"] != 2:
+            # from acMode 1: all solar went into the battery, so the reading is all of it
+            target = p["solarInputPower"] * C.ETA_SOLAR_AC - C.SOLAR_MARGIN_W
+        elif self.out_cmd > need and (given > C.SOLAR_BAT_W or self.out_cmd - out_now >= C.DEADBAND_W):
+            # above the solar: the battery fills in (an empty one cannot: the output falls short)
+            target = min(self.out_cmd - given * C.ETA_DISCHARGE, out_now) - C.SOLAR_MARGIN_W
+            if tried:
+                self.try_step = C.SOLAR_STEP_W
+                self.try_wait = min(2 * self.try_wait, C.SOLAR_TRY_MAX_S)
+            self.try_at = now + self.try_wait
+        elif taken > C.SOLAR_BAT_W and self.out_cmd < cap:
+            # below the solar: the battery takes the rest
+            target = self.out_cmd + taken * C.ETA_SOLAR_AC
+            self.try_step, self.try_wait = C.SOLAR_STEP_W, C.SOLAR_TRY_S
+        elif tried or now >= self.try_at:
+            # neither: the panels may give more than the reading shows
+            if tried:
+                self.try_step = min(2 * self.try_step, C.SOLAR_STEP_MAX_W)
+                self.try_wait = C.SOLAR_TRY_S
+            target, trying = self.out_cmd + self.try_step, True
+            self.try_at = now + self.try_wait
+        target = int(max(0, min(cap, max(need, target))))
+        self.tried = trying and target - self.out_cmd >= C.DEADBAND_W
+        self.follow(target, why)
 
     def reconcile(self, p):
         """Send a command again when the device shows other values (see the module doc)."""

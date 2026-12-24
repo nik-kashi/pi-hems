@@ -77,17 +77,19 @@ EXECUTOR_DRY_RUN = False
 EXEC_INTERVAL_S = 2          # control loop period
 WRITE_MIN_INTERVAL_S = 6     # settle time after a power change (device ramp + P1 delay)
 TARGET_GRID_W = 10           # discharge aims for this much import (small margin against export)
-SOLAR_AC_FRAC = 0.9          # HOLD / SELL_SOLAR: AC output at most this share of the solar input,
-                             # so the battery does not make up the difference
-HOLD_SOLAR_ON_W = 50         # HOLD feeds solar to the house above this solar input ...
-HOLD_SOLAR_OFF_W = 20        # ... until it drops below this (hysteresis around sunrise/sunset)
 DEADBAND_W = 15              # ignore smaller output corrections
-# Battery full (SOC at socSet) in HOLD / SELL_SOLAR / SELF: the device curtails the
-# solar it cannot store, so the output steps up to find what is left (see executor.py)
-FULL_STEP_W = 100            # step up while the battery does not discharge
-FULL_DISCHARGE_W = 30        # battery output above this: the output is above the solar
-FULL_MARGIN_W = 20           # a step down goes to this far below the solar
-FULL_RETRY_S = 60            # after a step down, wait this long before stepping up again
+# Solar following (HOLD / SELL_SOLAR with sun, SELF with a full battery): the output
+# follows what the panels give, steered by the battery's own power, so the battery
+# neither charges nor discharges (see executor.py)
+SOLAR_ON_W = 15              # HOLD feeds solar to the house from this solar input ...
+SOLAR_OFF_W = 5              # ... until it drops below this (then acMode 1, as at night)
+SOLAR_SWITCH_S = 600         # after feeding switched on or off, keep it at least this long
+SOLAR_BAT_W = 15             # battery power above this: the output is off the solar
+SOLAR_MARGIN_W = 5           # a step down goes this far below the solar
+SOLAR_STEP_W = 25            # battery idle: try this much more output ...
+SOLAR_STEP_MAX_W = 200       # ... twice as much after each try the panels covered
+SOLAR_TRY_S = 30             # wait between tries; twice as long after each try the
+SOLAR_TRY_MAX_S = 300        # battery had to fill in, up to this
 # The device shows other limits than were sent this long ago -> send them again,
 # waiting twice as long each time while it keeps differing (up to RESEND_MAX_S)
 RESEND_S = 30

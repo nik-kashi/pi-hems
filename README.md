@@ -60,21 +60,35 @@ while saldering lasts, then spot). The first slot becomes a mode:
 | Mode | SolarFlow (executor) |
 |---|---|
 | CHARGE | acMode 1, inputLimit = planned W (fuse guard) |
-| HOLD | battery idle; with sun acMode 2, outputLimit = min(solar, house): solar feeds the house, the surplus charges the battery; without sun acMode 1, both limits 0 |
+| HOLD | battery idle; with sun (from 15 W) acMode 2, the output follows the solar up to the house load: all solar feeds the house, only a surplus above the house load charges the battery; without sun acMode 1, both limits 0 |
 | SELF | zero-export load follower up to 1.6 kW |
-| SELL_SOLAR | outputLimit = min(solar, house + planned export): sells solar directly (e.g. in the morning when the day's surplus will not fit in the battery) |
+| SELL_SOLAR | as HOLD, up to house + planned export: sells solar directly (e.g. in the morning when the day's surplus will not fit in the battery) |
 | EXPORT | outputLimit = min(1.6 kW, house + planned export) |
 
 An export price <= 0 never exports (SELL_SOLAR acts as HOLD, EXPORT as SELF).
 Without a valid plan the executor goes to BYPASS (acMode 1, both limits 0).
 
-**Battery full** (SOC at socSet) in HOLD, SELL_SOLAR or SELF: the SolarFlow
-curtails the solar it cannot store, and its solar reading then only shows
-what is used. The executor steps the output up 100 W at a time while the
-battery does not discharge, and steps back as soon as it does, so the surplus
-is exported (when the export price is above 0) instead of thrown away. Before
-2026-12-22 HOLD and SELL_SOLAR slid down to ~250 W there (the house bought
-from the grid while the panels were curtailed) and SELF only covered the house.
+**Solar following** (HOLD and SELL_SOLAR with sun, SELF with a full battery):
+the output should be what the panels give, so the battery neither charges nor
+discharges. The SolarFlow has no switch for that (its pass-through state is
+read-only in the local API), and its solar reading cannot show it: whenever
+the battery takes nothing (full, or for some seconds after each change of the
+output) the panels are held back to the output, and the reading is just the
+output. Until 2026-12-24 HOLD sent 90 % of that reading, so the output slid
+down (e.g. to 210-290 W with ~330 W of sun) while the battery kept starting
+and stopping to charge, with a write every 8 s. Now the battery's own power
+steers the output: it gives power -> the output goes down by that much; it
+takes power -> up by that much (up to the house load; above it the battery
+stores the surplus); neither -> a small step up now and then, in case the
+panels can give more (bigger steps while they keep up, longer waits, up to
+5 min, while they do not). In the simulator the output then stays at the solar
+minus 5 W, with ~4 writes per 10 min.
+
+**Battery full** (SOC at socSet): it cannot store a surplus, so HOLD and
+SELL_SOLAR export it (when the export price is above 0) instead of
+curtailing it, and SELF does the same above the house load. In acMode 1 a full
+battery takes no solar and the reading stays 0, so HOLD then starts feeding
+when the plan forecasts sun for the slot.
 
 The plan is in `/run/hems/plan.json`; `hems-plan` prints it. The first plan
 of each slot is logged in `/var/lib/hems/plan-log-YYYY-MM.csv` (one row per
@@ -96,7 +110,7 @@ simulation are in `tools/sim/season_sim.py`.
 | `planner.py` | Linear-program battery plan over all known 15-min prices (CHARGE / HOLD / SELF / SELL_SOLAR / EXPORT, see Planner); `hems-plan` prints it; plan log `plan-log-YYYY-MM.csv` |
 | `forecast.py` | House load forecast (mean of the same slot over the last 7 days at home; holiday days are detected and left out) and solar forecast (last 3 days) from the energy log; `python3 forecast.py` prints them |
 | `guard.py` | Fuse guard: limits grid charging to the spare capacity on the battery's phase (L3, 24 A of 25 A); no P1 data = no grid charging |
-| `executor.py` | Turns the current plan slot into SolarFlow commands (`acMode`, `inputLimit`, `outputLimit`, always `smartMode=1`); the modes follow the house load from the P1 meter, and a full battery exports the solar surplus (see Planner). When the device shows other values than were sent 30 s or more ago (a lost write, or the Zendure app), it sends them again, backing off to 10 min. P1 data counts as stale when the meter does not answer or its `messageId` stops moving |
+| `executor.py` | Turns the current plan slot into SolarFlow commands (`acMode`, `inputLimit`, `outputLimit`, always `smartMode=1`); the modes follow the house load from the P1 meter; HOLD / SELL_SOLAR follow the solar by the battery's own power, and a full battery exports the solar surplus (see Planner). When the device shows other values than were sent 30 s or more ago (a lost write, or the Zendure app), it sends them again, backing off to 10 min. P1 data counts as stale when the meter does not answer or its `messageId` stops moving |
 | `ev.py` | EV smart charging: each session gets `EV_TARGET_KWH` (40) in the cheapest 15-min slots before plug-in + `EV_WINDOW_H` (24 h); sets the Alfen max current (16 A / 0 A) over Modbus every 10 s; skip from the kiosk = normal charging for that session; a car that takes no power for 10 min while current is offered counts as full (session done); fail-open (stops writing -> the charger's 12 A safe current after 60 s) |
 | `ev_guard.py` | Fuse guard for the car: with the Alfen data source on "Energy Management System" the HEMS is the charger's load balancer. Car current = 24 A − highest other load on any phase (P1, car and battery grid charging left out), cuts at once, raises every 20 s, pause below 6 A, 6 A without P1 data; charger safe current 12 A if the HEMS stops |
 | `web.py` + `web/index.html` | Read-only web page on port 80 (`http://hems.home/` via the router DNS, or `http://hems.local/`): energy flow, prices + plan, executor, system; JSON at `/api/state`. Clicking the price chart opens the price history (14 d / 30 d / 90 d / 1 year by month): kWh in (grid charging, solar) and out (used in house, exported), average prices, and profit = saved (battery/solar used in the house × full price) + earned (export × all-in price during saldering, then × `EXPORT_PRICE` from config) − grid charging − battery wear; JSON at `/api/history`. EV API: `GET /api/ev`, `POST /api/ev/skip` and `/api/ev/resume` with header `X-API-Key` (`HEMS_API_KEY` in `/etc/hems/secrets.env`) |
@@ -133,6 +147,7 @@ simulation are in `tools/sim/season_sim.py`.
 - [ ] Daily regime label (DARK / SHOULDER / SUNNY) with guard rails
 - [x] Confirmed on the device (2026-12-22, `tools/solartest.py`): in acMode 2, solar above outputLimit charges the battery and the battery does not discharge (HOLD, SELL_SOLAR)
 - [x] Battery full: the solar surplus is exported instead of curtailed (2026-12-22)
+- [x] HOLD follows the solar by the battery's own power: all solar to the house, the battery idle, from 15 W of sun (2026-12-24)
 - [ ] Plans as after saldering (exports at spot) from 2026-12-24: a one-week test before the real end on 2027-01-01
 
 ## Read-only SD card

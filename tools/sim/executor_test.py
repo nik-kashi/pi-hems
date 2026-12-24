@@ -4,7 +4,9 @@ Device model (the behaviour HOLD and SELL_SOLAR rely on; confirmed on the
 real device on 2026-12-22, tools/solartest.py): acMode 2 outputs outputLimit
 from solar first, then the battery; solar above the output charges the
 battery. A full battery (SOC at socSet) cannot take it: the MPPT curtails the
-solar, and the solar reading then only shows what is used. acMode 1 charges
+solar, and the solar reading then only shows what is used. With holdoff=s the
+battery also takes nothing for s seconds after each change of outputLimit (the
+real device on 2026-12-24: its solar reading then equals the output). acMode 1 charges
 inputLimit from the grid, plus all solar. The output ramps 200 W/s, the P1
 meter lags 2 s, and the device report shows a write 2 s later.
 """
@@ -31,18 +33,21 @@ executor.time = clock
 
 
 class Device:
-    def __init__(self, soc=50, solar=0, load=800, clamp_out=None, calibrating=False):
+    def __init__(self, soc=50, solar=0, load=800, clamp_out=None, calibrating=False, holdoff=0):
         self.soc, self.solar, self.load = soc, solar, load
         self.props = {"acMode": 1, "inputLimit": 0, "outputLimit": 0, "smartMode": 1,
                       "socSet": C.MAX_SOC * 10, "socStatus": 1 if calibrating else 0}
         self.shown = dict(self.props)      # what the report shows (2 s behind the writes)
         self.clamp_out = clamp_out
+        self.holdoff, self.hold_until = holdoff, 0.0
         self.out = self.ac_in = self.from_bat = self.to_bat = 0.0
         self.solar_used = solar
         self.bat_wh = 0.0                  # AC energy out of the battery during the run
         self.p1 = []                       # (t, grid_w) history for the lag
 
     def write(self, props):
+        if props.get("outputLimit", self.props["outputLimit"]) != self.props["outputLimit"]:
+            self.hold_until = clock.t + self.holdoff
         self.props.update(props)
         if self.clamp_out is not None:
             self.props["outputLimit"] = min(self.props["outputLimit"], self.clamp_out)
@@ -52,6 +57,7 @@ class Device:
         mode, lim_in, lim_out = self.props["acMode"], self.props["inputLimit"], self.props["outputLimit"]
         cap_wh = C.CAPACITY_KWH * 1000
         full = self.soc >= C.MAX_SOC
+        takes = not full and not (mode == 2 and clock.t < self.hold_until)   # the battery takes surplus solar
         if mode == 2:
             target = lim_out if self.soc > C.MIN_SOC else min(lim_out, self.solar * 0.95)
             self.out += max(-400, min(400, target - self.out))
@@ -61,8 +67,8 @@ class Device:
             self.ac_in = 0.0 if full else lim_in
         from_solar = min(self.out, self.solar * 0.95)
         self.from_bat = self.out - from_solar
-        self.to_bat = 0.0 if full else (self.solar - from_solar / 0.95) * 0.97 + self.ac_in * 0.93
-        self.solar_used = from_solar / 0.95 if full else self.solar      # full: the MPPT curtails
+        self.to_bat = ((self.solar - from_solar / 0.95) * 0.97 if takes else 0.0) + self.ac_in * 0.93
+        self.solar_used = self.solar if takes else from_solar / 0.95     # not taken: the MPPT curtails
         self.soc = min(C.MAX_SOC, self.soc + (self.to_bat - self.from_bat / 0.93) * dt / 3600 / cap_wh * 100)
         self.bat_wh += self.from_bat * dt / 3600
         self.p1.append((clock.t, self.load - self.out + self.ac_in))
@@ -74,11 +80,13 @@ class Device:
         return old[-1] if old else (self.p1[-1][1] if self.p1 else self.load)
 
 
-def run(mode, planned_w=0, x=0.25, secs=120, p1_stale=False, switch=None, events=(), avg_s=60, dry=False, **dev):
+def run(mode, planned_w=0, x=0.25, secs=120, p1_stale=False, switch=None, events=(), avg_s=60, dry=False,
+        fc=None, **dev):
     """switch = (seconds, mode, planned_w, load_step_s, load): the plan changes mode
     after `seconds`, and the house load changes to `load` at `load_step_s`.
     events = [(seconds, fn(device))]: something changes the device at that time.
-    p1_stale = a frozen meter: it answers, but its messageId never moves."""
+    p1_stale = a frozen meter: it answers, but its messageId never moves.
+    fc = the plan's solar forecast for the slot (default: the solar there is)."""
     d = Device(**dev)
     t0 = clock.t
     devices.solarflow_report = lambda: {"sn": "TEST", "properties": {
@@ -90,7 +98,8 @@ def run(mode, planned_w=0, x=0.25, secs=120, p1_stale=False, switch=None, events
     writes = []
     devices.write_solarflow = lambda sn, props: writes.append((clock.t - t0, dict(props))) or d.write(props)
     slot = [mode, planned_w]
-    executor.current_slot = lambda: (slot[0], slot[1], "plan", x)
+    fc = dev.get("solar", 0) if fc is None else fc
+    executor.current_slot = lambda: (slot[0], slot[1], "plan", x, fc)
     logs = []
     executor.log = logs.append
     ex = executor.Executor()
@@ -107,7 +116,7 @@ def run(mode, planned_w=0, x=0.25, secs=120, p1_stale=False, switch=None, events
             after.append(d.props["outputLimit"])
         ex.step()
         d.step()
-        hist.append((d.out, d.p1[-1][1], d.from_bat))
+        hist.append((d.out, d.p1[-1][1], d.from_bat, d.to_bat))
     last = hist[-(avg_s // 2):]
     grid = d.p1[-1][1]
     return {"acMode": d.props["acMode"], "outLimit": d.props["outputLimit"], "inLimit": d.props["inputLimit"],
@@ -116,6 +125,8 @@ def run(mode, planned_w=0, x=0.25, secs=120, p1_stale=False, switch=None, events
             "avg_out": round(sum(h[0] for h in last) / len(last)),
             "avg_export": round(sum(max(0, -h[1]) for h in last) / len(last)),
             "avg_bat_out": round(sum(h[2] for h in last) / len(last)), "bat_wh": round(d.bat_wh, 1),
+            "avg_bat_in": round(sum(h[3] for h in last) / len(last)),
+            "writes_end": sum(t >= secs - avg_s for t, w in writes if "outputLimit" in w),
             "min_after_switch": min(after) if after else None,
             "resends": sum("device shows" in m for m in logs), "writes": writes}
 
@@ -128,8 +139,32 @@ def check(name, cond, r):
 
 r = run("HOLD", solar=0, load=900)
 check("HOLD night: acMode 1, nothing out", r["acMode"] == 1 and r["out_w"] == 0, r)
-r = run("HOLD", solar=600, load=900)
-check("HOLD sun < load: solar to house, battery idle", 500 <= r["out_w"] <= 570 and r["bat_out_w"] <= 5, r)
+hold = dict(secs=900, avg_s=600)
+r = run("HOLD", solar=600, load=900, **hold)
+check("HOLD sun < house: all solar to the house, battery idle",
+      550 <= r["avg_out"] <= 570 and r["avg_bat_in"] <= 8 and r["avg_bat_out"] <= 3, r)
+r = run("HOLD", solar=330, load=1000, soc=94, holdoff=6, **hold)
+check("HOLD, battery held back after each change: no slide", r["avg_out"] >= 300 and r["writes_end"] <= 10, r)
+r = run("HOLD", solar=330, load=1000, soc=94, holdoff=15, **hold)
+check("HOLD, held back 15 s: no slide", r["avg_out"] >= 300 and r["writes_end"] <= 10, r)
+r = run("HOLD", solar=100, load=1300, soc=C.MIN_SOC, holdoff=6, **hold)
+check("HOLD, battery empty: solar to the house, limit stays near it",
+      r["avg_out"] >= 85 and r["outLimit"] - r["out_w"] <= 40, r)
+r = run("HOLD", solar=30, load=900, holdoff=6, **hold)
+check("HOLD, 30 W of sun: still to the house", r["acMode"] == 2 and r["avg_out"] >= 20, r)
+r = run("HOLD", solar=200, load=900, holdoff=6, secs=600, avg_s=120, events=[(300, lambda d: setattr(d, "solar", 600))])
+check("HOLD, sun 200 -> 600 W: output follows it up", r["avg_out"] >= 540, r)
+r = run("HOLD", solar=200, load=900, secs=600, avg_s=120, soc=C.MAX_SOC, events=[(300, lambda d: setattr(d, "solar", 600))])
+check("HOLD, battery full, sun 200 -> 600 W: found by trying", r["avg_out"] >= 520, r)
+r = run("HOLD", solar=600, load=900, holdoff=6, secs=600, avg_s=300, events=[(300, lambda d: setattr(d, "solar", 200))])
+check("HOLD, cloud 600 -> 200 W: down at once, battery barely used",
+      175 <= r["avg_out"] <= 195 and r["avg_bat_out"] <= 3 and r["bat_wh"] <= 3, r)
+r = run("HOLD", solar=200, load=900, soc=C.MAX_SOC, **hold)
+check("HOLD, battery full at dawn (reading 0 in acMode 1): forecast starts it", r["acMode"] == 2 and r["avg_out"] >= 175, r)
+r = run("HOLD", solar=0, load=900, soc=C.MAX_SOC, fc=0, **hold)
+check("HOLD, battery full at night: acMode 1, no tries", r["acMode"] == 1 and len(r["writes"]) <= 2, r)
+r = run("HOLD", solar=0, load=900, soc=C.MAX_SOC, fc=300, **hold)
+check("HOLD, battery full, sun forecast but none: few small tries", r["bat_wh"] <= 1 and r["writes_end"] <= 4, r)
 r = run("HOLD", solar=1500, load=400)
 check("HOLD sun > load: no export, surplus to battery", r["export_w"] <= 5 and 360 <= r["out_w"] <= 400, r)
 r = run("SELF", solar=0, load=1200)

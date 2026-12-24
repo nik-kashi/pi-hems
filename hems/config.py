@@ -40,7 +40,10 @@ WEAR_EUR_PER_KWH = 0.02
 # netted against an imported one at the same all-in price (we import far more
 # than we export over the year), so the planner values exports at the all-in
 # price; from this date on at the spot price. None = no net metering.
-SALDERING_UNTIL = "2027-01-01"
+# The real end is 2027-01-01. From 2026-12-24 the HEMS already plans as after
+# saldering: the user's one-week test, which runs into the real end, so it needs
+# no switching back. The web page's profit counts exports at spot from then too.
+SALDERING_UNTIL = "2026-12-24"
 
 # Value of exported energy (battery or solar) in the web page's profit, for
 # slots after saldering ends (before it: the all-in price).

@@ -55,7 +55,8 @@ SALDERING_END = (datetime.fromisoformat(C.SALDERING_UNTIL).date()
 
 
 def export_allowed(start):
-    """True if a slot starting at `start` may export (net metering still on)."""
+    """True if net metering applies to a slot starting at `start`: an export is
+    then worth the all-in price, otherwise the spot price (it may export either way)."""
     return SALDERING_END is not None and start.date() < SALDERING_END
 
 

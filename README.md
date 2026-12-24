@@ -133,6 +133,7 @@ simulation are in `tools/sim/season_sim.py`.
 - [ ] Daily regime label (DARK / SHOULDER / SUNNY) with guard rails
 - [x] Confirmed on the device (2026-12-22, `tools/solartest.py`): in acMode 2, solar above outputLimit charges the battery and the battery does not discharge (HOLD, SELL_SOLAR)
 - [x] Battery full: the solar surplus is exported instead of curtailed (2026-12-22)
+- [ ] Plans as after saldering (exports at spot) from 2026-12-24: a one-week test before the real end on 2027-01-01
 
 ## Read-only SD card
 

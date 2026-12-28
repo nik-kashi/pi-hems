@@ -28,7 +28,7 @@ Modes (in /run/hems/ev.json for the web page and the kiosk):
   idle      no car                          -> 0 A (a car plugged in waits for the plan)
   smart     planned charging                -> EV_MAX_A or 0 A
   done      target reached, or car full     -> 0 A
-  normal    skipped from the kiosk          -> EV_MAX_A for the rest of the session
+  normal    skipped from the kiosk          -> EV_MAX_A at once, also only until the target
   late      deadline passed, target not met -> EV_MAX_A
 The skip is /var/lib/hems/ev-override.json, written by web.py (POST
 /api/ev/skip). Given without a car, it applies to the next session; it is
@@ -150,12 +150,12 @@ def decide(now, live, session, override, price, max_w=0, target=None, full=False
     power = min(power, C.EV_POWER_KW) if power > 2 else C.EV_POWER_KW
     st.update(session_start=session["start"], deadline=deadline.isoformat(timespec="seconds"),
               delivered_kwh=round(delivered, 2), need_kwh=round(max(need, 0), 2), power_kw=round(power, 1))
-    if override and override.get("session") == session["start"]:
-        st.update(mode="normal", why="skipped from the kiosk: normal charging")
-        return C.EV_MAX_A, st
-    if need <= 0.05:
+    if need <= 0.05:                    # before the skip: the target counts for every session
         st.update(mode="done", why=f"{target} kWh charged")
         return 0, st
+    if override and override.get("session") == session["start"]:
+        st.update(mode="normal", why="skipped from the kiosk: charging now until the target")
+        return C.EV_MAX_A, st
     if full:
         st.update(mode="done", full=True, why=f"car full: it took no power for {C.EV_FULL_MIN} min")
         return 0, st

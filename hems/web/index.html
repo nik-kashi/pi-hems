@@ -348,7 +348,7 @@ function renderPlan(plan) {
 
 // ---------- EV charger (read only) ----------
 const CAR = { 'not connected': C.muted, connected: C.fg, charging: '#50d278', error: C.red, fault: C.red };
-const EVMODE = { idle: 'no car', smart: 'smart charging', done: 'target reached', normal: 'normal charging (skipped)',
+const EVMODE = { idle: 'no car', smart: 'smart charging', done: 'target reached', normal: 'charging now (skipped)',
                 late: 'deadline passed', disabled: 'off' };
 function evTime(iso) { return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }); }
 function evRanges(slots) {   // consecutive 15-min slots -> "02:00–05:45"
@@ -366,7 +366,7 @@ function renderEv(ev) {
     h += `<dt>target</dt><dd>${ev.delivered_kwh.toFixed(1)} of ${ev.target_kwh} kWh · by ${new Date(ev.deadline).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}</dd>`;
   if (ev.error) h += `<dt>problem</dt><dd style="color:${C.red}">${ev.error}</dd>`;
   if (ev.slots && ev.slots.length) h += `<dt>planned</dt><dd>${evRanges(ev.slots)}</dd>`;
-  else if (ev.override && ev.mode === 'idle') h += '<dt>skip</dt><dd>next session charges normally</dd>';
+  else if (ev.override && ev.mode === 'idle') h += '<dt>skip</dt><dd>next session charges at once</dd>';
   return h;
 }
 function renderCar(ch, st, ev) {

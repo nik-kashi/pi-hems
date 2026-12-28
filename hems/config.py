@@ -111,7 +111,8 @@ PLAN_STALE_S = 20 * 60       # older plan -> BYPASS
 # --- EV smart charging (ev.py) ----------------------------------------------
 # Each time the car is plugged in, EV_TARGET_KWH is charged in the cheapest
 # 15-min slots before plug-in + EV_WINDOW_H. Outside those slots the charger
-# gets 0 A. The kiosk can switch a session to normal charging (skip).
+# gets 0 A. The kiosk can skip the wait: the session then charges at once, until
+# the same target.
 # Fail-open: if ev.py stops writing, the charger returns to its safe current
 # (12 A) after its ValidityTime (60 s) and charges normally.
 EV_ENABLED = True

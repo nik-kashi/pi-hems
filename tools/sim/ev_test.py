@@ -2,7 +2,8 @@
 
 A car that takes no power for EV_FULL_MIN while current is offered is full:
 the session is done (0 A). A short pause, or 0 A outside the planned slots,
-must not count; the kiosk's skip still gives normal charging.
+must not count; the kiosk's skip still offers it current. The target ends every
+session, also a skipped one.
 """
 import os
 import sys
@@ -77,10 +78,22 @@ now = T0 + timedelta(hours=1)
 amps, st = ev.decide(now, live("B2", 0), SESSION, None, PRICE, 10500, 40, full=True)
 check("decide, car full: 0 A, mode done", amps == 0 and st["mode"] == "done" and st.get("full"), st["why"])
 amps, st = ev.decide(now, live("B2", 0), SESSION, {"session": SESSION["start"]}, PRICE, 10500, 40, full=True)
-check("decide, car full but skipped from the kiosk: normal charging", amps == C.EV_MAX_A and st["mode"] == "normal", st["why"])
+check("decide, car full but skipped from the kiosk: current offered", amps == C.EV_MAX_A and st["mode"] == "normal", st["why"])
 amps, st = ev.decide(now, live(kwh=40.0), SESSION, None, PRICE, 10500, 40)
 check("decide, target reached: done, not marked full", amps == 0 and st["mode"] == "done" and not st.get("full"), st["why"])
 amps, st = ev.decide(now, live(kwh=10.0), SESSION, None, PRICE, 10500, 40)
 check("decide, 30 kWh to go: smart, slots planned", st["mode"] == "smart" and len(st["slots"]) == 12, f"{amps} A, {len(st['slots'])} slots")
+SKIP = {"session": SESSION["start"]}
+amps, st = ev.decide(now, live(kwh=10.0), SESSION, SKIP, PRICE, 10500, 40)
+check("skipped, 30 kWh to go: charging at once", amps == C.EV_MAX_A and st["mode"] == "normal", st["why"])
+amps, st = ev.decide(now, live(kwh=39.96), SESSION, SKIP, PRICE, 10500, 40)
+check("skipped, target reached: stops", amps == 0 and st["mode"] == "done", st["why"])
+amps, st = ev.decide(now, live("B1", 0, 0.0, kwh=39.96), SESSION, SKIP, PRICE, 10500, 50)
+check("skipped, target raised afterwards: goes on", amps == C.EV_MAX_A and st["mode"] == "normal", f"{st['need_kwh']} kWh to go")
+amps, st = ev.decide(now, live(kwh=32.0), SESSION, SKIP, PRICE, 10500, 30)
+check("skipped, target set below what is in: stops", amps == 0 and st["mode"] == "done", st["why"])
+late = T0 + timedelta(hours=C.EV_WINDOW_H + 1)
+r = [ev.decide(late, live(kwh=k), SESSION, None, PRICE, 10500, 40)[0] for k in (39.0, 40.0)]
+check("past the deadline: charges until the target, then stops", r == [C.EV_MAX_A, 0], r)
 print("ALL OK" if all(checks) else f"{checks.count(False)} FAILED")
 sys.exit(0 if all(checks) else 1)

@@ -465,6 +465,7 @@ function histSum(rows) {
   r.ndays = rows.reduce((a, d) => a + (d.ndays || 1), 0);
   r.nlive = rows.reduce((a, d) => a + (d.nlive != null ? d.nlive : d.live ? 1 : 0), 0);
   r.live = r.nlive > 0;
+  r.solarPre = rows.reduce((a, d) => a + (d.solarPre != null ? d.solarPre : d.live ? 0 : d.solar || 0), 0);   // from the Zendure app
   return histDerive(r);
 }
 function histRows() {
@@ -581,7 +582,7 @@ function histStats(r, label, one, month) {
   const none = !r.nlive;
   hEl('hist-stats').innerHTML =
     box('c', 'From grid', none ? '–' : hKwh(r.chg), none ? 'into the battery' : `avg ${hCt(r.chgP)} · cost ${hEur(r.chgCost)}`) +
-    box('y', 'Solar', none ? '–' : hKwh(r.solar), 'produced') +
+    box('y', 'Solar', none && !r.solar ? '–' : hKwh(r.solar), none || !r.solarPre ? 'produced' : `produced · ${hKwh(r.solarPre)} before HEMS`) +
     box('d', 'Used in house', none ? '–' : hKwh(r.used), none ? 'from battery and solar' : `avg ${hCt(r.usedP)} · saved ${hEur(r.saved)}`) +
     box('g', 'Exported', none ? '–' : hKwh(r.exp), none ? 'to the grid' : `earned ${hEur(r.earned)}`) +
     box('p', 'Tibber average', hCt(r.avg), one ? (month ? 'month average' : 'day average') : r.ndays + ' days') +

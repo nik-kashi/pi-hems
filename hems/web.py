@@ -128,10 +128,18 @@ def _parse_energy(path):
     return rows
 
 
+def _parse_solar_app(path):
+    """{date: kWh} from solar-app.csv: day totals read from the Zendure app, for
+    the days before the HEMS log (and its first, half logged day)."""
+    with open(path, newline="") as f:
+        return {r["date"]: float(r["solar_kwh"]) for r in csv.DictReader(f)}
+
+
 def api_history():
     """One row per day: Tibber day average, kWh and EUR of grid charging (cost),
     battery+solar used in the house (saved at the all-in price), export (earned
     at the export price), solar produced and battery discharged (for wear).
+    Days before the HEMS log have only the solar of the Zendure app ("live" false).
     Months and the profit are computed on the page."""
     today = datetime.now().astimezone().date()
     first = today - timedelta(days=HISTORY_DAYS - 1)
@@ -153,14 +161,17 @@ def api_history():
                 a["chgCost"] += chg * p
                 a["saved"] += used * p
                 a["earned"] += exp * e
+    app = _cached(f"{DATA_DIR}/solar-app.csv", _parse_solar_app) or {}
     days = []
     for i in range(HISTORY_DAYS):
         d = (first + timedelta(days=i)).isoformat()
         a, s = acc.get(d), avg.get(d)
-        if not a and not s:
+        if not a and not s and d not in app:
             continue
         row = {"date": d, "avg": round(s[0] / s[1], 4) if s else None, "live": bool(a)}
         row.update({k: round(a[k] if a else 0.0, 4) for k in keys})
+        if d in app:
+            row["solar"] = app[d]
         days.append(row)
     return {"days": days, "wear": C.WEAR_EUR_PER_KWH,
             "export_price": (f"the all-in price until {C.SALDERING_UNTIL} (saldering), then " if SALDERING_END else "")

@@ -109,6 +109,7 @@ def gti_slots():
     m = pd.DataFrame(json.load(open(f"{DATA}/meteo-gti.json"))["hourly"])
     m["t"] = pd.to_datetime(m.time).dt.tz_localize(TZ, ambiguous="NaT", nonexistent="NaT")
     g = m.dropna(subset=["t"]).set_index("t").global_tilted_irradiance.fillna(0) / 1000
+    g = g.shift(-1, fill_value=0)     # Open-Meteo gives the mean of the hour before each time
     return g.resample("15min").ffill() / 4
 
 

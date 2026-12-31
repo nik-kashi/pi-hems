@@ -50,7 +50,7 @@ forecast** (`forecast.py`):
 minimise  sum p_t (g - eta_pv sh - dh) - x_t (eta_pv sx + dx) + wear (dh + dx) - V_end SOC_end
 SOC_t = SOC_t-1 + eta_c g + eta_s sb - (dh + dx) / eta_d      minSoc <= SOC <= socSet
 eta_pv sh + dh <= house load forecast    sb + sh + sx <= solar forecast
-eta_pv (sh + sx) + dh + dx <= 1.6 kW     g <= 2 kW (fuse guard)
+eta_pv (sh + sx) + dh + dx <= 2 kW       g <= 2 kW (fuse guard)
 ```
 
 g grid -> battery, sb/sh/sx solar -> battery/house/grid, dh/dx battery ->
@@ -61,9 +61,9 @@ first slot becomes a mode:
 |---|---|
 | CHARGE | acMode 1, inputLimit = planned W (fuse guard) |
 | HOLD | battery idle; with sun (from 15 W) acMode 2, the output follows the solar up to the house load: all solar feeds the house, only a surplus above the house load charges the battery; without sun acMode 1, both limits 0 |
-| SELF | zero-export load follower up to 1.6 kW |
+| SELF | zero-export load follower up to 2 kW (`DISCHARGE_MAX_W`; 1.6 kW until 2026-12-31) |
 | SELL_SOLAR | as HOLD, up to house + planned export: sells solar directly (e.g. in the morning when the day's surplus will not fit in the battery) |
-| EXPORT | outputLimit = min(1.6 kW, house + planned export) |
+| EXPORT | outputLimit = min(2 kW, house + planned export) |
 
 An export price <= 0 never exports (SELL_SOLAR acts as HOLD, EXPORT as SELF).
 Without a valid plan the executor goes to BYPASS (acMode 1, both limits 0).
@@ -96,6 +96,32 @@ slot: prices, forecasts, mode, power, SOC); what the battery really did is in
 the energy log, same slot start. The proposal behind the planner and its
 simulation are in `tools/sim/season_sim.py`.
 
+## Solar forecast
+
+Since 2026-12-31 the plan uses the sun forecast of Open-Meteo instead of the
+mean solar of the last 3 days (still the fallback without weather data):
+
+```
+solar = (a x direct sun + b x sky light) x factor[hour]     light on a plane of 35 deg, south
+```
+
+`a`, `b` and the factor per hour are learned from the last 21 days of the
+energy log (`panels()` in `forecast.py`), so they follow the season, shade and
+the real direction of the panels. Hours with a full battery are left out,
+because the panels can be held back then.
+
+- **Why two kinds of light:** against satellite sun data (Sep-Dec 2026) the
+  panels make a steady 1.7-2.2 kW per kW/m2 of sky light, but direct sun gave
+  1.3 in October and 0.3 in late December, when the sun stays below the
+  surroundings (about 15 deg in the south).
+- **Error** of the day total for the next day, against the 3-day mean:
+  December (real log) 0.31 vs 0.35 kWh; February-August 0.8-1.1 vs 1.4-1.8 kWh
+  (satellite sun x the measured panel response, real day-ahead forecasts).
+- **Worth** only about EUR 2-3 a year with these 4 panels: re-planning every
+  slot already corrects most forecast errors. 2 kW instead of 1.6 kW of AC
+  output is worth about EUR 4 a year. (Replay of February-August 2026 with real
+  prices under 2027 rules, simulated solar.)
+
 ## Components (`hems/`)
 
 | File | Purpose |
@@ -103,12 +129,13 @@ simulation are in `tools/sim/season_sim.py`.
 | `devices.py` | Read P1 meter and SolarFlow over the local API |
 | `tibber.py` | Fetch Tibber 15-min prices, cache in `/var/lib/hems/prices.json`, background refresh; price archive `prices-YYYY-MM.csv` with backfill. Only the planner fetches; the other services read the cache file |
 | `state.py` | Live state (`/run/hems/state.json`: P1 + SolarFlow every 2 s, energy flow, weather, CPU/RAM/disk) for the web page, the kiosk, the TFT screen and `ev.py`; service `hems-state` (until 2026-12-22 `display.py` / `hems-display`, which also drew the TFT) |
+| `sun.py` | Sun on the panels per 15 min from Open-Meteo (tilted irradiance + diffuse light, no key): the last 21 days and the forecast, fetched hourly by the planner into `/run/hems/sun.json` |
 | `weather.py` | Current temperature + weather code from Open-Meteo (no key), every 15 min |
 | `alfen.py` | Modbus TCP client for the Alfen Eve charger: reads power, phase currents, Mode 3 state, current limits, lifetime kWh; writes the EMS max current (register 1210). One persistent connection (the charger allows two), rediscovers the charger on the /24 |
-| `logger.py` | Samples every 5 s; 15-min energy totals by operating mode plus energy, peak and time above 25 A per phase in `/var/lib/hems/energy-YYYY-MM.csv`. A restart continues the running interval. Also samples the EV charger: `car_wh`/`car_max_w` per 15 min, live values in `/run/hems/charger.json`, finished sessions in `/var/lib/hems/charge-sessions.csv` |
+| `logger.py` | Samples every 5 s; 15-min energy totals by operating mode plus energy, peak and time above 25 A per phase in `/var/lib/hems/energy-YYYY-MM.csv`. A restart continues the running interval. Also samples the EV charger: `car_wh`/`car_max_w` per 15 min, live values in `/run/hems/charger.json`, finished sessions in `/var/lib/hems/charge-sessions.csv` (the running session is saved every 15 min and at a stop, so a restart keeps its peak power and charging time) |
 | `config.py` | All tunables: device IPs, battery capacity/limits, efficiencies, wear cost, dry run |
 | `planner.py` | Linear-program battery plan over all known 15-min prices (CHARGE / HOLD / SELF / SELL_SOLAR / EXPORT, see Planner); `hems-plan` prints it; plan log `plan-log-YYYY-MM.csv` |
-| `forecast.py` | House load forecast (mean of the same slot over the last 7 days at home; holiday days are detected and left out) and solar forecast (last 3 days) from the energy log; `python3 forecast.py` prints them |
+| `forecast.py` | House load forecast (mean of the same slot over the last 7 days at home; holiday days are detected and left out) and solar forecast (sun forecast x what the panels made of the sun over the last 21 days, see Solar forecast; without weather data the mean of the last 3 days); `python3 forecast.py` prints them |
 | `guard.py` | Fuse guard: limits grid charging to the spare capacity on the battery's phase (L3, 24 A of 25 A); no P1 data = no grid charging |
 | `executor.py` | Turns the current plan slot into SolarFlow commands (`acMode`, `inputLimit`, `outputLimit`, always `smartMode=1`); the modes follow the house load from the P1 meter; HOLD / SELL_SOLAR follow the solar by the battery's own power, and a full battery exports the solar surplus (see Planner). When the device shows other values than were sent 30 s or more ago (a lost write, or the Zendure app), it sends them again, backing off to 10 min. P1 data counts as stale when the meter does not answer or its `messageId` stops moving |
 | `ev.py` | EV smart charging: each session gets `EV_TARGET_KWH` (40) in the cheapest 15-min slots before plug-in + `EV_WINDOW_H` (24 h); sets the Alfen max current (16 A / 0 A) over Modbus every 10 s; skip from the kiosk = charging at once, until the same target; a car that takes no power for 10 min while current is offered counts as full (session done); fail-open (stops writing -> the charger's 12 A safe current after 60 s) |
@@ -143,7 +170,7 @@ simulation are in `tools/sim/season_sim.py`.
 - [x] P1 export sign verified (export = negative `total_power`)
 - [x] Live since 2026-11-24 13:34 (Zendure app: custom mode, all schedules deleted)
 - [x] Load forecast instead of fixed house load (planner v2, shadow from 2026-12-21, live since 2026-12-22)
-- [ ] Solar forecast from the weather (Open-Meteo tilted irradiance x a factor learned from the log)
+- [x] Solar forecast from the weather (Open-Meteo sun on the panels x what the panels made of it, learned from the log; 2026-12-31)
 - [ ] Daily regime label (DARK / SHOULDER / SUNNY) with guard rails
 - [x] Confirmed on the device (2026-12-22, `tools/solartest.py`): in acMode 2, solar above outputLimit charges the battery and the battery does not discharge (HOLD, SELL_SOLAR)
 - [x] Battery full: the solar surplus is exported instead of curtailed (2026-12-22)

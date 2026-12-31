@@ -5,7 +5,7 @@ SOLARFLOW = "http://192.168.2.32"    # starting point; devices.py rediscovers on
 P1_METER = "http://192.168.2.10"     # starting point; devices.py rediscovers on change
 ALFEN = "192.168.2.38"               # EV charger, Modbus TCP; alfen.py rediscovers on change
 
-# --- location (approximate, for sunrise/sunset only) -------------------------
+# --- location (approximate, for the weather and the sun) ----------------------
 LAT, LON = 52.1, 5.1
 
 # --- battery -----------------------------------------------------------------
@@ -13,8 +13,8 @@ CAPACITY_KWH = 8.16          # built-in 2.40 + 2x AB3000L 2.88 (measured 8.0-8.3
 MIN_SOC = 10                 # % fallback; the planner uses the device minSoc
 MAX_SOC = 97                 # % fallback; the planner uses the device socSet (wear uses these)
 CHARGE_MAX_W = 2000          # AC grid charging limit
-DISCHARGE_MAX_W = 1600       # AC output limit: the SolarFlow is plugged into a socket on a
-                             # shared group (no own group), so keep 1.6 kW (not the 2.4 kW it can do)
+DISCHARGE_MAX_W = 2000       # AC output limit: 2 kW is the safe power since 2026-12-31 (user; 1.6 kW
+                             # before). The device's own limit (inverseMaxPower) is 2000 W too
 ETA_CHARGE = 0.93            # AC -> cells   (to be replaced by measured value)
 ETA_DISCHARGE = 0.93         # cells -> AC   (to be replaced by measured value)
 ETA_SOLAR_DC = 0.97          # solar -> cells (MPPT)
@@ -62,7 +62,11 @@ HOUSE_LOAD_W = 900
 # solar forecast, with the import price (all-in) and the export price per slot
 # (Tibber's spot price = the 'energy' part).
 LOAD_FC_DAYS = 7             # house load forecast: mean of the same slot over this many days
-SOLAR_FC_DAYS = 3            # solar forecast (until the weather-based one): mean of the last days
+# Solar forecast (since 2026-12-31): the sun on the panels (sun.py) x what the panels
+# made of it over the last days, learned from the energy log (forecast.py)
+PANEL_TILT, PANEL_AZIMUTH = 35, 0   # assumed: 35 deg, south (- = east); the factor per hour corrects the rest
+SOLAR_LEARN_DAYS = 21
+SOLAR_FC_DAYS = 3            # without weather data: the mean of this many days
 AWAY_DAY_FRACTION = 0.4      # days below this share of a typical day (75th percentile) count as away
 SLOT_MIN = 15
 MIN_ACTION_W = 100           # planned power below this counts as HOLD

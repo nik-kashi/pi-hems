@@ -41,7 +41,8 @@ RAM_STATE = f"{RAM_DIR}/logger-state.json"
 DISK_STATE = f"{DATA_DIR}/logger-state.json"   # written on shutdown only
 THRESH_W = 10             # below this a flow counts as zero
 CHARGER_FILE = f"{RAM_DIR}/charger.json"
-SESSION_STATE = f"{DATA_DIR}/charge-session.json"   # written at plug in/out only
+SESSION_STATE = f"{DATA_DIR}/charge-session.json"   # the running session, see Sessions
+SESSION_SAVE_S = 900
 SESSIONS_CSV = f"{DATA_DIR}/charge-sessions.csv"
 
 FIELDS = [
@@ -203,16 +204,20 @@ def load_state():
 
 class Sessions:
     """Charging sessions from the Mode 3 state: plugged in = anything but A.
-    Session energy comes from the charger's lifetime counter (exact)."""
+    Session energy comes from the charger's lifetime counter (exact); the peak
+    power and charging time are kept here, so the running session is saved when
+    the logger stops and every 15 min (a crash loses at most that)."""
 
     def __init__(self):
+        self.saved = 0.0
         try:
             with open(SESSION_STATE) as f:
                 self.cur = json.load(f)
         except (OSError, ValueError):
             self.cur = None
 
-    def _save(self):
+    def save(self):
+        self.saved = time.time()
         if self.cur is None:
             if os.path.exists(SESSION_STATE):
                 os.remove(SESSION_STATE)
@@ -229,7 +234,7 @@ class Sessions:
             self.cur = {"start": now.isoformat(timespec="seconds"), "start_wh": c["energy_wh"],
                         "max_w": 0, "charged_s": 0, "last": now.timestamp()}
             print(f"car plugged in ({c['mode3']})", flush=True)
-            self._save()
+            self.save()
         elif not plugged and self.cur is not None:
             kwh = (c["energy_wh"] - self.cur["start_wh"]) / 1000
             append_csv(SESSIONS_CSV, ["start", "end", "kwh", "max_w", "charging_min"],
@@ -237,7 +242,7 @@ class Sessions:
                         int(self.cur["max_w"]), round(self.cur["charged_s"] / 60)])
             print(f"car unplugged: {kwh:.2f} kWh", flush=True)
             self.cur = None
-            self._save()
+            self.save()
         if self.cur is None:
             return None
         dt = now.timestamp() - self.cur["last"]
@@ -245,6 +250,8 @@ class Sessions:
             self.cur["charged_s"] += dt
         self.cur["last"] = now.timestamp()
         self.cur["max_w"] = max(self.cur["max_w"], c["power_w"])
+        if time.time() - self.saved >= SESSION_SAVE_S:
+            self.save()
         return {"start": self.cur["start"], "kwh": round((c["energy_wh"] - self.cur["start_wh"]) / 1000, 2),
                 "charging_min": round(self.cur["charged_s"] / 60), "max_w": int(self.cur["max_w"])}
 
@@ -337,6 +344,7 @@ def main():
             time.sleep(0.2)
 
     save_state(DISK_STATE, slot, soc0, soc1, acc, last_s, wall)
+    sessions.save()
     print("stopped, interval saved", flush=True)
 
 

@@ -39,6 +39,7 @@ from scipy.optimize import linprog
 import config as C
 import devices
 import forecast
+import sun
 import tibber
 
 PLAN_FILE = "/run/hems/plan.json"
@@ -93,8 +94,9 @@ def make_plan(now, soc_pct, slots, spot, fc, min_soc=C.MIN_SOC, max_soc=C.MAX_SO
 
     frac = np.ones(n)
     frac[0] = max(0.05, 1 - (now - cur).total_seconds() / (C.SLOT_MIN * 60))
+    solar_w = [forecast.solar_w(fc, s[0]) for s in slots]
     load = np.array([fc["load_w"][i] for i in idx]) / 1000 * H * frac
-    solar = np.array([fc["solar_w"][i] for i in idx]) / 1000 * H * frac
+    solar = np.array(solar_w) / 1000 * H * frac
     out_max = C.DISCHARGE_MAX_W / 1000 * H * frac
     ch_max = C.CHARGE_MAX_W / 1000 * H * frac
     v_end = max(0.0, float(np.quantile(p, C.END_VALUE_QUANTILE)) * eta_d - wear)
@@ -162,7 +164,7 @@ def make_plan(now, soc_pct, slots, spot, fc, min_soc=C.MIN_SOC, max_soc=C.MAX_SO
             mode, power = "HOLD", 0
         out.append({"start": start.isoformat(), "price": price, "export_price": round(float(x[i]), 4),
                     "level": level, "mode": mode, "power_w": round(power),
-                    "load_w": round(fc["load_w"][idx[i]]), "solar_w": round(fc["solar_w"][idx[i]]),
+                    "load_w": round(fc["load_w"][idx[i]]), "solar_w": round(solar_w[i]),
                     "flows_w": {k: round(w(v[k])) for k in ("g", "sb", "sh", "sx", "dh", "dx")},
                     "soc_end": round(100 * v["soc"][i] / cap, 1)})
 
@@ -181,6 +183,7 @@ def make_plan(now, soc_pct, slots, spot, fc, min_soc=C.MIN_SOC, max_soc=C.MAX_SO
         "load_fc_kwh": round(float(load.sum()), 2),
         "solar_fc_kwh": round(float(solar.sum()), 2),
         "forecast_days": fc.get("days", 0),
+        "solar_fc_from": "weather" if fc.get("sun_w") else "last days",
         "grid_saving_eur": round(saving, 2),
         "wear_eur": round(disch * wear, 2),
         "slots": out,
@@ -227,7 +230,7 @@ def print_plan(plan):
     print(f"plan @ {plan['created']}  SOC {plan['soc_now']}% (limits {plan['min_soc']:g}-{plan['max_soc']:g}%)  "
           f"charge {plan['charged_kwh']} kWh, discharge {plan['discharged_kwh']} kWh, "
           f"export {plan['exported_kwh']} kWh | forecast load {plan['load_fc_kwh']} kWh, "
-          f"solar {plan['solar_fc_kwh']} kWh ({plan['forecast_days']} days)")
+          f"solar {plan['solar_fc_kwh']} kWh (load: {plan['forecast_days']} days, solar: {plan['solar_fc_from']})")
     print(f"  saving €{plan['grid_saving_eur']} - wear €{plan['wear_eur']}  (end value €{plan['v_end']}/kWh)")
     prev = None
     for s in plan["slots"]:
@@ -252,6 +255,7 @@ def run_once():
 
 def main():
     tibber.start()                    # the only process that fetches prices and keeps the history
+    sun.start()                       # ... and the sun forecast
     time.sleep(5)                     # let the price cache load
     last_slot, last_nslots, last_limits = None, 0, None
     while True:

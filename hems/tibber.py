@@ -23,6 +23,8 @@ API = "https://api.tibber.com/v1-beta/gql"
 CACHE = "/var/lib/hems/prices.json"
 ARCHIVE_DIR = "/var/lib/hems"
 ARCHIVE_DAYS = 366
+TOMORROW_FROM_H = 13         # tomorrow's prices come out between about 13:00 and 14:00:
+TOMORROW_POLL_S = 120        # from 13:00 ask every 2 min until they are there
 RANGE_QUERY = """{ viewer { homes { currentSubscription {
   priceInfoRange(resolution: QUARTER_HOURLY, first: %d, after: "%s") { nodes { startsAt total energy } } } } } }"""
 QUERY = """{ viewer { homes { currentSubscription { priceInfo(resolution: QUARTER_HOURLY) {
@@ -81,14 +83,12 @@ def _save_cache(raw):
 def _needs_refresh(now):
     with _lock:
         slots, age = _slots, time.time() - _fetched_at
-    if not slots:
-        return True
-    last_day = max(s[0] for s in slots).date()
-    if last_day < now.date():                       # cache is from a previous day
-        return True
-    if last_day == now.date() and now.hour >= 13 and age > 15 * 60:
-        return True                                 # waiting for tomorrow's prices
-    return age > 6 * 3600
+    last_day = max(s[0] for s in slots).date() if slots else None
+    if last_day is None or last_day < now.date():   # no prices, or only from a previous day
+        return age >= 60
+    if last_day == now.date() and now.hour >= TOMORROW_FROM_H:
+        return age >= TOMORROW_POLL_S               # waiting for tomorrow's prices
+    return age >= 6 * 3600
 
 
 # ---- price archive ------------------------------------------------------------
@@ -181,9 +181,9 @@ def _worker():
                 archive(raw)
             except Exception as e:
                 print(f"tibber: fetch failed: {e}", flush=True)
-                time.sleep(300)
+                time.sleep(TOMORROW_POLL_S)
                 continue
-        time.sleep(60)
+        time.sleep(10)                                # only looks at the clock, no request
 
 
 def start():

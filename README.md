@@ -127,7 +127,7 @@ because the panels can be held back then.
 | File | Purpose |
 |---|---|
 | `devices.py` | Read P1 meter and SolarFlow over the local API |
-| `tibber.py` | Fetch Tibber 15-min prices, cache in `/var/lib/hems/prices.json`, background refresh; price archive `prices-YYYY-MM.csv` with backfill. Only the planner fetches; the other services read the cache file |
+| `tibber.py` | Fetch Tibber 15-min prices, cache in `/var/lib/hems/prices.json`, background refresh (from 13:00 every 2 min until tomorrow's prices are there; the planner then re-plans within 30 s); price archive `prices-YYYY-MM.csv` with backfill. Only the planner fetches; the other services read the cache file |
 | `state.py` | Live state (`/run/hems/state.json`: P1 + SolarFlow every 2 s, energy flow, weather, CPU/RAM/disk) for the web page, the kiosk, the TFT screen and `ev.py`; service `hems-state` (until 2026-12-22 `display.py` / `hems-display`, which also drew the TFT) |
 | `sun.py` | Sun on the panels per 15 min from Open-Meteo (tilted irradiance + diffuse light, no key): the last 21 days and the forecast, fetched hourly by the planner into `/run/hems/sun.json` |
 | `weather.py` | Current temperature + weather code from Open-Meteo (no key), every 15 min |
